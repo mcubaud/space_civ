@@ -1107,7 +1107,8 @@ class Planet {
         ctx.fillStyle = resources_colors[obj.type] ?? "#ff00ff";
         ctx.fillRect(-8, -8, 16, 16);
       } else if (type === "building") {
-        const img = getBuildingImage(obj.type);
+        const tier = obj.tier?? 1;
+        const img = getBuildingImage(obj.type, tier);
         const h = (obj.type === "base" || obj.type === "enemy_base") ? 160 : (obj.type === "turret" ? 80 : 100);
         if (img) ctx.drawImage(img, -50, -450, 100, 500);
         else {
@@ -1314,7 +1315,7 @@ function upgradeBuilding(b) {
     }
   }
   notify(`${prettyName(b.type)} upgraded to Tier ${b.tier}!`, "info");
-  planet.drawObject(b, b.type) 
+  planet.drawObject(b, "building") 
 }
 function showSpaceshipPanel() {
   uiPanel.innerHTML = `
