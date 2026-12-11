@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Modular Multi-Planet View - Combat Edition</title>
+  <title>Modular Multi-Planet View - Escalating Combat</title>
   <style>
     body { margin: 0; overflow: hidden; font-family: sans-serif; }
     canvas { display: block; background: #000; }
@@ -46,11 +46,12 @@
 <canvas id="gameCanvas"></canvas>
 <div id="uiPanel" class="panel"></div>
 <div id="techTreePanel" class="panel">
-  <strong>Controls & Combat</strong><br>
-  • Left click: Select unit / building / ship<br>
-  • Right click: Move / Mine / Work / Attack<br>
-  • <b>S</b>: Select ship | <b>I</b>: Idle colonist | <b>C</b>: Center<br>
-  • Next enemy raid: <span id="raidTimer">--</span>s
+  <strong>Controls & Threat</strong><br>
+  • Left click: Select | Right click: Move / Attack<br>
+  • <b>S</b>: Ship | <b>I</b>: Idle colonist | <b>C</b>: Center<br>
+  • Threat: <span id="threatLevel">1.0</span> (Tier <span id="enemyTier">1</span>)<br>
+  • Next raid (#<span id="raidNumber">1</span>): <span id="raidTimer">--</span>s<br>
+  • Outpost growth: <span id="outpostTimer">--</span>s
 </div>
 <div id="notifications"></div>
 <div id="hud" class="panel" style="left:20px;bottom:20px;min-width:0;padding:4px 10px;font-size:12px"></div>
@@ -79,15 +80,27 @@ function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a
 function hashSeed(str){let h=1779033703^str.length;for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19;}return h>>>0;}
 
 const DIFFICULTY = {
-  easy:   { label: "Easy",   systems: 5, richness: 1.5, raidInterval: 210, start: { food: 200, water: 200, structium: 150, iron: 100, copper: 50 } },
-  normal: { label: "Normal", systems: 7, richness: 1.0, raidInterval: 150, start: { food: 120, water: 120, structium: 80, iron: 50 } },
-  hard:   { label: "Hard",   systems: 9, richness: 0.7, raidInterval: 105, start: { food: 80,  water: 70,  structium: 50, iron: 30 } },
+  easy:   { label: "Easy",   systems: 5, richness: 1.5, raidInterval: 210, outpostGrowthInterval: 150, threatScale: 0.75, start: { food: 200, water: 200, structium: 150, iron: 100, copper: 50 } },
+  normal: { label: "Normal", systems: 7, richness: 1.0, raidInterval: 150, outpostGrowthInterval: 110, threatScale: 1.0,  start: { food: 120, water: 120, structium: 80, iron: 50 } },
+  hard:   { label: "Hard",   systems: 9, richness: 0.7, raidInterval: 105, outpostGrowthInterval: 80,  threatScale: 1.35, start: { food: 80,  water: 70,  structium: 50, iron: 30 } },
 };
 let settings = DIFFICULTY.normal;
 let gameTime = 0;
+let raidCount = 0;
 let nextRaidTime = 150;
+let nextOutpostGrowthTime = 110;
 let stars = [];
-let projectiles = []; // Visual laser beams & explosions
+let projectiles = [];
+
+function getThreatLevel() {
+  const timeFactor = gameTime / 180;
+  const raidFactor = raidCount * 0.45;
+  return Number(((1 + timeFactor + raidFactor) * settings.threatScale).toFixed(2));
+}
+
+function getEnemyTier() {
+  return Math.max(1, Math.min(6, Math.floor(1 + (getThreatLevel() - 1) * 0.85)));
+}
 
 const STAR_TYPES = {
   red:    { name: "Red dwarf",   color: "#ff6b4a", radius: 2500, intensity: 0.6 },
@@ -120,11 +133,11 @@ function notify(message, type = "alert") {
   toast.className = "toast" + (type === "info" ? " info" : "");
   toast.textContent = message;
   box.appendChild(toast);
-  setTimeout(() => toast.remove(), 3500);
+  setTimeout(() => toast.remove(), 3800);
 }
 
 // =====================================================================
-//  COMBAT VISUAL EFFECTS (LASERS & EXPLOSIONS)
+//  COMBAT VISUAL EFFECTS
 // =====================================================================
 function spawnLaser(x1, y1, x2, y2, color = "#00ffff", width = 3) {
   projectiles.push({ kind: "laser", x1, y1, x2, y2, color, width, life: 0.14, maxLife: 0.14 });
@@ -365,37 +378,29 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
   switch (e.key) {
-    case "Escape":
-      clearSelection();
-      break;
+    case "Escape": clearSelection(); break;
     case "c": {
       const pos = getSelectionWorldPos();
       if (pos) centerOn(pos.x, pos.y);
       break;
     }
-    case "i":
-      selectNextIdleColonist();
-      break;
+    case "i": selectNextIdleColonist(); break;
     case "s": {
       const ship = spaceships.find(s => s.faction === "player");
       if (ship) { clearSelection(); selectedSpaceship = ship; }
       break;
     }
     case "+":
-    case "=":
-      zoomAt(canvas.width / 2, canvas.height / 2, 1.1);
-      break;
-    case "-":
-      zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.1);
-      break;
+    case "=": zoomAt(canvas.width / 2, canvas.height / 2, 1.1); break;
+    case "-": zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.1); break;
   }
 });
 
 // =====================================================================
-//  SPACESHIP (WITH SPACE COMBAT & AI RAIDERS)
+//  SPACESHIP (SCALING BY TIER)
 // =====================================================================
 class Spaceship {
-  constructor(x, y, speed = 20, capacity = 100, colonist_capacity = 2, faction = "player") {
+  constructor(x, y, speed = 20, capacity = 100, colonist_capacity = 2, faction = "player", tier = 1) {
     this.x = x;
     this.y = y;
     this.targetX = x;
@@ -412,17 +417,19 @@ class Spaceship {
     this.angle = null;
     this.heading = -Math.PI / 2;
 
-    // Combat stats
     this.faction = faction;
-    this.maxHp = faction === "player" ? 300 : 220;
+    this.tier = tier;
+    const scale = faction === "enemy" ? 1 + (tier - 1) * 0.35 : 1;
+
+    this.maxHp = Math.round((faction === "player" ? 300 : 210) * scale);
     this.hp = this.maxHp;
-    this.maxShield = faction === "player" ? 150 : 80;
+    this.maxShield = Math.round((faction === "player" ? 150 : 75) * scale);
     this.shield = this.maxShield;
     this.shieldRegenDelay = 0;
-    this.attackDamage = faction === "player" ? 28 : 20;
-    this.attackRange = 950;
+    this.attackDamage = Math.round((faction === "player" ? 28 : 19) * (1 + (tier - 1) * 0.25));
+    this.attackRange = 950 + (faction === "enemy" ? Math.min(350, (tier - 1) * 70) : 0);
     this.fireCooldown = 0;
-    this.fireRate = 0.65; // seconds between shots
+    this.fireRate = Math.max(0.35, 0.68 - (faction === "enemy" ? (tier - 1) * 0.05 : 0));
     this.combatTarget = null;
     this.aiState = "patrol";
     this.homeAnchor = { x, y };
@@ -436,35 +443,29 @@ class Spaceship {
       amount -= absorbed;
     }
     this.hp -= amount;
-    if (this.hp <= 0) {
-      this.destroy();
-    }
+    if (this.hp <= 0) this.destroy();
   }
 
   destroy() {
-    spawnExplosion(this.x, this.y, 75, this.faction === "player" ? "#00ffff" : "#ff4444");
+    spawnExplosion(this.x, this.y, 75 + this.tier * 8, this.faction === "player" ? "#00ffff" : "#ff4444");
     if (this.landed && this.landedPlanet) {
       this.landedPlanet.spaceships = this.landedPlanet.spaceships.filter(s => s !== this);
     }
     if (selectedSpaceship === this) selectedSpaceship = null;
     spaceships = spaceships.filter(s => s !== this);
-    if (this.faction === "player") {
-      notify("A player spaceship was destroyed!");
-    } else {
-      notify("Enemy ship destroyed!", "info");
-    }
+    if (this.faction === "player") notify("A player spaceship was destroyed!");
+    else notify(`Enemy T${this.tier} ship destroyed!`, "info");
   }
 
   updateAI(dt) {
     if (this.faction !== "enemy") return;
 
-    // Look for player ships nearby
-    const playerShip = spaceships.find(s => s.faction === "player" && Math.hypot(s.x - this.x, s.y - this.y) < 3500);
+    const playerShip = spaceships.find(s => s.faction === "player" && Math.hypot(s.x - this.x, s.y - this.y) < 3800);
     if (playerShip) {
       if (this.landed) this.takeOff();
       this.combatTarget = playerShip;
       const dist = Math.hypot(playerShip.x - this.x, playerShip.y - this.y);
-      if (dist > this.attackRange * 0.7) {
+      if (dist > this.attackRange * 0.72) {
         this.targetX = playerShip.x;
         this.targetY = playerShip.y;
         this.moving = true;
@@ -475,21 +476,19 @@ class Spaceship {
       return;
     }
 
-    // Raider logic: land on a player-colonized planet and deploy troops
     if (this.aiState === "raid") {
-      const targetPlanet = planets.find(p => p.getBase() && p.getBase().faction === "player");
+      const targetPlanet = planets.find(p => p.getBase("player"));
       if (!targetPlanet) { this.aiState = "patrol"; return; }
       if (!this.landed && !this.landedPlanet) {
-        const dropAngle = normAngle(targetPlanet.getBase().angle + (rng() - 0.5) * 0.8);
+        const dropAngle = normAngle(targetPlanet.getBase("player").angle + (rng() - 0.5) * 0.9);
         this.landOnPlanet(targetPlanet, dropAngle);
       } else if (this.landed && this.colonists.length > 0) {
         this.disembarkAll();
-        notify("ALERT: Enemy raiders have landed on your colony!");
+        notify(`ALERT: T${this.tier} enemy raiders landed on your colony!`);
       }
       return;
     }
 
-    // Patrol around anchor
     if (!this.moving && !this.landed) {
       const a = rng() * TWO_PI;
       const d = 1500 + rng() * 2500;
@@ -500,41 +499,27 @@ class Spaceship {
   }
 
   updateCombat(dt) {
-    // Regenerate shield when out of combat
-    if (this.shieldRegenDelay > 0) {
-      this.shieldRegenDelay -= dt;
-    } else if (this.shield < this.maxShield) {
-      this.shield = Math.min(this.maxShield, this.shield + 12 * dt);
-    }
+    if (this.shieldRegenDelay > 0) this.shieldRegenDelay -= dt;
+    else if (this.shield < this.maxShield) this.shield = Math.min(this.maxShield, this.shield + (12 + this.tier * 2) * dt);
 
-    if (this.fireCooldown > 0) {
-      this.fireCooldown -= dt;
-      return;
-    }
+    if (this.fireCooldown > 0) { this.fireCooldown -= dt; return; }
 
-    // Validate current target
     if (this.combatTarget) {
       const stillExists = spaceships.includes(this.combatTarget) ||
         planets.some(p => p.buildings.includes(this.combatTarget));
       if (!stillExists) this.combatTarget = null;
     }
 
-    // Acquire target automatically if none
     let target = this.combatTarget;
     let tx = 0, ty = 0;
 
     if (!target) {
-      // 1. Enemy ships in range
       let bestDist = this.attackRange;
       for (const other of spaceships) {
         if (other.faction === this.faction) continue;
         const d = Math.hypot(other.x - this.x, other.y - this.y);
-        if (d <= bestDist) {
-          bestDist = d;
-          target = other;
-        }
+        if (d <= bestDist) { bestDist = d; target = other; }
       }
-      // 2. Enemy buildings in range if flying low
       if (!target) {
         for (const p of planets) {
           if (Math.hypot(p.center.x - this.x, p.center.y - this.y) > p.baseRadius + this.attackRange) continue;
@@ -542,10 +527,7 @@ class Spaceship {
             if ((b.faction || "player") === this.faction) continue;
             const pos = p.getSurfacePosition(b.angle);
             const d = Math.hypot(pos.x - this.x, pos.y - this.y);
-            if (d <= bestDist) {
-              bestDist = d;
-              target = b;
-            }
+            if (d <= bestDist) { bestDist = d; target = b; }
           }
         }
       }
@@ -553,28 +535,21 @@ class Spaceship {
 
     if (!target) return;
 
-    // Compute target coordinates
-    if (target instanceof Spaceship) {
-      tx = target.x;
-      ty = target.y;
-    } else {
+    if (target instanceof Spaceship) { tx = target.x; ty = target.y; }
+    else {
       const p = getPlanetOf(target);
       if (!p) { this.combatTarget = null; return; }
       const pos = p.getSurfacePosition(target.angle);
-      tx = pos.x;
-      ty = pos.y;
+      tx = pos.x; ty = pos.y;
     }
 
-    const dist = Math.hypot(tx - this.x, ty - this.y);
-    if (dist > this.attackRange) return;
+    if (Math.hypot(tx - this.x, ty - this.y) > this.attackRange) return;
 
-    // Fire!
     this.fireCooldown = this.fireRate;
-    const beamColor = this.faction === "player" ? "#00ffff" : "#ff3333";
-    spawnLaser(this.x, this.y, tx, ty, beamColor, 4);
-    if (target instanceof Spaceship) {
-      target.takeDamage(this.attackDamage);
-    } else {
+    const beamColor = this.faction === "player" ? "#00ffff" : (this.tier >= 3 ? "#ff00aa" : "#ff3333");
+    spawnLaser(this.x, this.y, tx, ty, beamColor, 3 + Math.min(3, this.tier * 0.5));
+    if (target instanceof Spaceship) target.takeDamage(this.attackDamage);
+    else {
       const p = getPlanetOf(target);
       if (p) p.damageBuilding(target, this.attackDamage);
     }
@@ -583,21 +558,17 @@ class Spaceship {
   update(dt) {
     this.updateAI(dt);
     this.updateCombat(dt);
-
     if (!this.moving) return;
     const dx = this.targetX - this.x;
     const dy = this.targetY - this.y;
     const dist = Math.hypot(dx, dy);
     const step = this.speed * dt * FRAME;
-
     if (dist > step) {
       this.x += (dx / dist) * step;
       this.y += (dy / dist) * step;
       this.heading = Math.atan2(dy, dx);
     } else {
-      this.x = this.targetX;
-      this.y = this.targetY;
-      this.moving = false;
+      this.x = this.targetX; this.y = this.targetY; this.moving = false;
       if (this.landedPlanet) this.onLanded();
     }
   }
@@ -607,14 +578,12 @@ class Spaceship {
     this.landed = true;
     planet.spaceships.push(this);
     this.heading = this.angle;
-    if (this.faction === "player" && !planet.getBase()) {
+    if (this.faction === "player" && !planet.getBase("player")) {
       for (const c of planet.colonists) {
         if (c.faction === "player" && !c.base) {
           c.base = this;
           if (c.state === "idle" && Object.keys(c.carrying).length > 0) {
-            c.state = "to_base";
-            c.targetAngle = this.angle;
-            c.moving = true;
+            c.state = "to_base"; c.targetAngle = this.angle; c.moving = true;
           }
         }
       }
@@ -631,75 +600,49 @@ class Spaceship {
   }
 
   handleSpaceshipClick(x, y) {
-    // 1. Right click on an enemy spaceship -> Attack!
     for (const other of spaceships) {
       if (other.faction !== this.faction && Math.hypot(other.x - x, other.y - y) < 70) {
         if (this.landed) this.takeOff();
-        this.landedPlanet = null;
-        this.combatTarget = other;
-        this.targetX = other.x;
-        this.targetY = other.y;
-        this.moving = true;
+        this.landedPlanet = null; this.combatTarget = other;
+        this.targetX = other.x; this.targetY = other.y; this.moving = true;
         notify("Engaging enemy ship!", "info");
         return true;
       }
     }
-
-    // 2. Right click near a planet -> Land on it
     for (const p of planets) {
-      const dx = x - p.center.x;
-      const dy = y - p.center.y;
+      const dx = x - p.center.x, dy = y - p.center.y;
       const angle = normAngle(Math.atan2(dy, dx));
       if (Math.hypot(dx, dy) < p.planetRadius(angle) + 500) {
         if (this.landed) this.takeOff();
-        this.combatTarget = null;
-        this.landOnPlanet(p, angle);
+        this.combatTarget = null; this.landOnPlanet(p, angle);
         selectedSpaceship = null;
         return true;
       }
     }
-
-    // 3. Fly to point in space
     if (this.landed) this.takeOff();
-    this.landedPlanet = null;
-    this.combatTarget = null;
-    this.angle = null;
-    this.targetX = x;
-    this.targetY = y;
-    this.moving = true;
+    this.landedPlanet = null; this.combatTarget = null; this.angle = null;
+    this.targetX = x; this.targetY = y; this.moving = true;
     selectedSpaceship = null;
     return true;
   }
 
   landOnPlanet(planet, angle) {
     const pos = planet.getSurfacePosition(angle);
-    this.landedPlanet = planet;
-    this.targetX = pos.x;
-    this.targetY = pos.y;
-    this.moving = true;
-    this.angle = angle;
+    this.landedPlanet = planet; this.targetX = pos.x; this.targetY = pos.y;
+    this.moving = true; this.angle = angle;
   }
 
   takeOff() {
     this.landedPlanet.spaceships = this.landedPlanet.spaceships.filter(s => s !== this);
-    this.landedPlanet.colonists.forEach(c => {
-      if (c.base === this) c.base = null;
-    });
-    this.landed = false;
-    this.landedPlanet = null;
-    this.angle = null;
+    this.landedPlanet.colonists.forEach(c => { if (c.base === this) c.base = null; });
+    this.landed = false; this.landedPlanet = null; this.angle = null;
   }
 
   embarkColonist(colonist) {
-    if (!this.landed) return false;
-    if (this.colonists.length >= this.colonist_capacity) {
-      notify("Spaceship colonist capacity reached");
-      return false;
-    }
+    if (!this.landed || this.colonists.length >= this.colonist_capacity) return false;
     const planet = this.landedPlanet;
     releaseColonist(colonist);
-    colonist.state = "idle";
-    colonist.moving = false;
+    colonist.state = "idle"; colonist.moving = false;
     this.colonists.push(colonist);
     planet.colonists = planet.colonists.filter(c => c !== colonist);
     if (planet.selectedColonist === colonist) planet.selectedColonist = null;
@@ -711,19 +654,15 @@ class Spaceship {
     if (index === -1) return;
     this.colonists.splice(index, 1);
     planet.colonists.push(colonist);
-    colonist.currentAngle = normAngle(this.angle + (rng() - 0.5) * 0.12);
-    colonist.angle = colonist.currentAngle;
-    colonist.targetAngle = colonist.currentAngle;
-    colonist.state = "idle";
-    colonist.moving = false;
-    colonist.base = this.faction === "player" ? (planet.getBase() || this) : null;
+    colonist.currentAngle = normAngle(this.angle + (rng() - 0.5) * 0.14);
+    colonist.angle = colonist.currentAngle; colonist.targetAngle = colonist.currentAngle;
+    colonist.state = "idle"; colonist.moving = false;
+    colonist.base = this.faction === "player" ? (planet.getBase("player") || this) : null;
   }
 
   disembarkAll() {
     if (!this.landed) return;
-    for (const c of [...this.colonists]) {
-      this.disembarkColonist(c, this.landedPlanet);
-    }
+    for (const c of [...this.colonists]) this.disembarkColonist(c, this.landedPlanet);
   }
 
   embarkResources(resources) {
@@ -744,22 +683,19 @@ class Spaceship {
     ctx.save();
     ctx.translate(this.x, this.y);
     ctx.rotate(this.heading + Math.PI / 2);
-    ctx.fillStyle = this.faction === "player" ? "#ffffff" : "#ff4d4d";
+    ctx.fillStyle = this.faction === "player" ? "#ffffff" : (this.tier >= 3 ? "#ff2a85" : "#ff4d4d");
     ctx.beginPath();
-    ctx.moveTo(0, -32);
-    ctx.lineTo(30, 30);
-    ctx.lineTo(0, 18);
-    ctx.lineTo(-30, 30);
-    ctx.closePath();
-    ctx.fill();
-
-    if (this === selectedSpaceship) {
-      ctx.strokeStyle = "#00ffff";
-      ctx.lineWidth = 4;
-      ctx.stroke();
-    }
+    ctx.moveTo(0, -32); ctx.lineTo(30, 30); ctx.lineTo(0, 18); ctx.lineTo(-30, 30);
+    ctx.closePath(); ctx.fill();
+    if (this === selectedSpaceship) { ctx.strokeStyle = "#00ffff"; ctx.lineWidth = 4; ctx.stroke(); }
     ctx.restore();
 
+    if (this.faction === "enemy") {
+      ctx.fillStyle = "#ff9999";
+      ctx.font = "12px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`T${this.tier}`, this.x, this.y - 56);
+    }
     drawHealthBar(this.x, this.y - 48, 70, this.hp, this.maxHp, this.shield, this.maxShield);
   }
 }
@@ -769,58 +705,31 @@ class Spaceship {
 // =====================================================================
 class Factory {
   constructor(type, inputResources, outputResources, requiredResources, base) {
-    this.type = type;
-    this.inputResources = inputResources;
-    this.outputResources = outputResources;
-    this.requiredResources = requiredResources;
-    this.base = base;
-    this.workers = 0;
+    this.type = type; this.inputResources = inputResources; this.outputResources = outputResources;
+    this.requiredResources = requiredResources; this.base = base; this.workers = 0;
   }
-
   addWorker() { this.workers += 1; }
   removeWorker() { this.workers = Math.max(0, this.workers - 1); }
-
   process(baseResources, dt, light = 1) {
     if (this.workers === 0) return;
     const k = this.workers * dt * FRAME;
-    for (const resource in this.inputResources) {
-      if ((baseResources[resource] || 0) < this.inputResources[resource] * k) return;
-    }
-    for (const resource in this.inputResources) {
-      baseResources[resource] -= this.inputResources[resource] * k;
-    }
-    for (const resource in this.outputResources) {
-      baseResources[resource] = (baseResources[resource] || 0) + this.outputResources[resource] * k * (this.usesLight ? light : 1);
+    for (const r in this.inputResources) if ((baseResources[r] || 0) < this.inputResources[r] * k) return;
+    for (const r in this.inputResources) baseResources[r] -= this.inputResources[r] * k;
+    for (const r in this.outputResources) {
+      baseResources[r] = (baseResources[r] || 0) + this.outputResources[r] * k * (this.usesLight ? light : 1);
     }
   }
 }
+class Farm extends Factory { constructor(base) { super('farm', { water: 0.02 }, { food: 0.01 }, { structium: 50 }, base); } }
+class Lab extends Factory { constructor(base) { super('lab', {}, { science: 0.01 }, { structium: 50 }, base); } }
+class Solar_panels extends Factory { constructor(base) { super('solar_panels', {}, { energy: 0.01 }, { copper: 50 }, base); this.usesLight = true; } }
+class Mine extends Factory { constructor(base) { super('mine', { energy: 0.04 }, { copper: 0.01, iron: 0.01, gold: 0.01 }, { structium: 100, iron: 50 }, base); } }
+class Electronics_factory extends Factory { constructor(base) { super('electronics_factory', { gold: 0.01, silicon: 0.01 }, { electronic_circuits: 0.01 }, { structium: 100, iron: 100 }, base); } }
 
-class Farm extends Factory {
-  constructor(base) { super('farm', { water: 0.02 }, { food: 0.01 }, { structium: 50 }, base); }
-}
-class Lab extends Factory {
-  constructor(base) { super('lab', {}, { science: 0.01 }, { structium: 50 }, base); }
-}
-class Solar_panels extends Factory {
-  constructor(base) { super('solar_panels', {}, { energy: 0.01 }, { copper: 50 }, base); this.usesLight = true; }
-}
-class Mine extends Factory {
-  constructor(base) { super('mine', { energy: 0.04 }, { copper: 0.01, iron: 0.01, gold: 0.01 }, { structium: 100, iron: 50 }, base); }
-}
-class Electronics_factory extends Factory {
-  constructor(base) { super('electronics_factory', { gold: 0.01, silicon: 0.01 }, { electronic_circuits: 0.01 }, { structium: 100, iron: 100 }, base); }
-}
-
-const unlockedFactories = {
-  farm: Farm,
-  lab: Lab,
-  mine: Mine,
-  solar_panels: Solar_panels,
-  electronics_factory: Electronics_factory
-};
+const unlockedFactories = { farm: Farm, lab: Lab, mine: Mine, solar_panels: Solar_panels, electronics_factory: Electronics_factory };
 
 // =====================================================================
-//  PLANET (WITH GROUND COMBAT & DEFENSIVE TURRETS)
+//  PLANET (WITH ESCALATING ENEMY OUTPOSTS)
 // =====================================================================
 class Planet {
   constructor(x, y, baseRadius = 120, amplitude = 20, type = null) {
@@ -839,19 +748,14 @@ class Planet {
     this.star = null;
     this.sunDir = 0;
     this.dayLength = 180 + rng() * 120;
+    this.outpostTier = 1;
 
     this.freq1 = Math.max(1, Math.round(baseRadius / 100));
     this.freq2 = Math.max(1, Math.round(3 * baseRadius / 500));
     this.freq3 = Math.max(1, Math.round(7 * baseRadius / 500));
     this.freq4 = Math.max(1, Math.round(13 * baseRadius / 500));
-
     this.mountainPeaks = [rng() * TWO_PI, rng() * TWO_PI, rng() * TWO_PI];
-    this.mountainHeights = [
-      this.baseRadius * 0.2 * rng(),
-      this.baseRadius * 0.2 * rng(),
-      this.baseRadius * 0.2 * rng(),
-    ];
-
+    this.mountainHeights = [this.baseRadius * 0.2 * rng(), this.baseRadius * 0.2 * rng(), this.baseRadius * 0.2 * rng()];
     this.outline = null;
     this.boundingRadius = this.baseRadius * 1.6 + this.amplitude * 2 + 550;
 
@@ -859,9 +763,7 @@ class Planet {
     for (let i = 0; i < numResources; i++) {
       const biasedList = resourceBias[this.type];
       const rType = biasedList[Math.floor(rng() * biasedList.length)];
-      const angle = rng() * TWO_PI;
-      const stock = Math.floor((200 + rng() * 300) * settings.richness);
-      this.spawnResource(rType, angle, stock);
+      this.spawnResource(rType, rng() * TWO_PI, Math.floor((200 + rng() * 300) * settings.richness));
     }
   }
 
@@ -869,17 +771,71 @@ class Planet {
     return this.buildings.find(b => b.faction === faction && (b.type === "base" || b.type === "enemy_base"));
   }
 
-  spawnBase(angle, faction = "player") {
+  spawnBase(angle, faction = "player", tier = 1) {
+    const hp = faction === "player" ? 5000 : Math.round(1200 * (1 + (tier - 1) * 0.45));
     this.buildings.push({
       type: faction === "player" ? "base" : "enemy_base",
       faction,
+      tier,
       number_buildings: 1,
-      hp: faction === "player" ? 5000 : 1200,
-      maxHp: faction === "player" ? 5000 : 1200,
-      angle: angle,
+      hp,
+      maxHp: hp,
+      angle,
       spawn_angle: angle - 100 / this.baseRadius,
-      resources: faction === "player" ? {} : { iron: 120, gold: 60, structium: 100 },
+      resources: faction === "player" ? {} : { iron: 120 * tier, gold: 60 * tier, structium: 100 * tier },
     });
+  }
+
+  // Called periodically by the escalation loop to add turrets, soldiers & hull strength
+  upgradeEnemyOutpost(targetTier) {
+    const base = this.getBase("enemy");
+    if (!base) return;
+    if (targetTier <= this.outpostTier && this.buildings.filter(b => b.faction === "enemy" && b.type === "turret").length >= targetTier + 1) return;
+
+    this.outpostTier = Math.max(this.outpostTier, targetTier);
+    base.tier = this.outpostTier;
+    base.maxHp = Math.round(1200 * (1 + (this.outpostTier - 1) * 0.45));
+    base.hp = Math.min(base.maxHp, base.hp + 450);
+    base.resources.iron = (base.resources.iron || 0) + 80 * this.outpostTier;
+    base.resources.gold = (base.resources.gold || 0) + 40 * this.outpostTier;
+    base.resources.structium = (base.resources.structium || 0) + 70 * this.outpostTier;
+
+    // Add 1-2 defensive turrets
+    const turretsToAdd = Math.min(2, Math.max(1, Math.floor(this.outpostTier / 2)));
+    for (let i = 0; i < turretsToAdd; i++) {
+      const side = (base.number_buildings % 2 === 0 ? 1 : -1) * (0.06 + base.number_buildings * 0.025);
+      base.number_buildings += 1;
+      const tHp = 750 + this.outpostTier * 200;
+      this.buildings.push({
+        type: "turret",
+        faction: "enemy",
+        tier: this.outpostTier,
+        angle: normAngle(base.angle + side),
+        hp: tHp,
+        maxHp: tHp,
+      });
+    }
+
+    // Reinforce garrison soldiers
+    const soldiersToAdd = 1 + Math.floor(this.outpostTier / 2);
+    for (let i = 0; i < soldiersToAdd; i++) {
+      const soldier = this.createColonist(normAngle(base.angle + (rng() - 0.5) * 0.25), "enemy", "soldier");
+      soldier.maxHp = Math.round(90 * (1 + (this.outpostTier - 1) * 0.25));
+      soldier.hp = soldier.maxHp;
+      soldier.attack = Math.round(22 * (1 + (this.outpostTier - 1) * 0.22));
+      this.colonists.push(soldier);
+    }
+
+    // Ensure at least one patrol ship near high-tier outposts
+    const hasEnemyShip = spaceships.some(s => s.faction === "enemy" && Math.hypot(s.x - this.center.x, s.y - this.center.y) < 5000);
+    if (!hasEnemyShip && this.outpostTier >= 2) {
+      const a = rng() * TWO_PI;
+      spaceships.push(new Spaceship(
+        this.center.x + (this.baseRadius + 700) * Math.cos(a),
+        this.center.y + (this.baseRadius + 700) * Math.sin(a),
+        17, 60, 2, "enemy", this.outpostTier
+      ));
+    }
   }
 
   spawnResource(type, angle, stock) {
@@ -889,28 +845,19 @@ class Planet {
   createColonist(angle, faction = "player", role = "worker") {
     const isEnemy = faction === "enemy";
     const isSoldier = role === "soldier" || isEnemy;
+    const tier = isEnemy ? getEnemyTier() : 1;
+    const maxHp = isEnemy ? Math.round(90 * (1 + (tier - 1) * 0.25)) : (isSoldier ? 150 : 100);
     return {
-      faction,
-      role,
-      angle,
-      currentAngle: angle,
-      targetAngle: angle,
-      moving: false,
-      carrying: {},
-      capacity: COLONIST_CAPACITY,
+      faction, role, angle, currentAngle: angle, targetAngle: angle, moving: false,
+      carrying: {}, capacity: COLONIST_CAPACITY,
       moveSpeed: isSoldier ? 0.014 : 0.01,
-      hp: isEnemy ? 90 : (isSoldier ? 150 : 100),
-      maxHp: isEnemy ? 90 : (isSoldier ? 150 : 100),
-      attack: isEnemy ? 22 : (isSoldier ? 38 : 6),
+      hp: maxHp, maxHp,
+      attack: isEnemy ? Math.round(22 * (1 + (tier - 1) * 0.22)) : (isSoldier ? 38 : 6),
       attackRange: isSoldier ? 160 : 50,
-      attackCooldown: 0,
-      attackRate: 0.8,
-      color: isEnemy ? "#ff3b30" : (isSoldier ? "#ff9500" : "#e9c46a"),
+      attackCooldown: 0, attackRate: 0.8,
+      color: isEnemy ? (tier >= 3 ? "#ff0066" : "#ff3b30") : (isSoldier ? "#ff9500" : "#e9c46a"),
       miningSpeed: isSoldier ? {} : { iron: 2 },
-      state: "idle",
-      targetResource: null,
-      assignedFactory: null,
-      combatTarget: null,
+      state: "idle", targetResource: null, assignedFactory: null, combatTarget: null,
       base: faction === "player" ? (this.getBase("player") || null) : null,
     };
   }
@@ -925,11 +872,10 @@ class Planet {
       if (selectedBuilding === building) selectedBuilding = null;
 
       if (building.type === "enemy_base") {
-        // Drop loot resources on the ground!
         for (const [resType, qty] of Object.entries(building.resources || {})) {
           this.spawnResource(resType, normAngle(building.angle + (rng() - 0.5) * 0.15), qty);
         }
-        notify("Enemy outpost destroyed! Loot dropped on surface!", "info");
+        notify(`Enemy T${building.tier || 1} outpost destroyed! Loot dropped!`, "info");
       } else {
         notify(`Building destroyed: ${prettyName(building.type)}!`);
       }
@@ -949,32 +895,23 @@ class Planet {
 
   planetRadius(angle) {
     angle = normAngle(angle);
-    let r = this.baseRadius;
-    r += this.amplitude * (
+    let r = this.baseRadius + this.amplitude * (
       0.7 * Math.sin(this.freq1 * angle + this.offset1) +
       0.5 * Math.sin(this.freq2 * angle + this.offset1) +
       0.3 * Math.sin(this.freq3 * angle + this.offset2) +
       0.2 * Math.sin(this.freq4 * angle + this.offset1 * 0.5) +
       0.1 * Math.sin(this.freq4 * angle + this.offset2 * 0.5)
     );
-
     for (let i = 0; i < 3; i++) {
       const dist = Math.abs(angleDiff(this.mountainPeaks[i], angle));
-      const step = 1 - Math.min(1, dist / 0.3);
-      r += this.mountainHeights[i] * step ** 3;
+      r += this.mountainHeights[i] * (1 - Math.min(1, dist / 0.3)) ** 3;
     }
     return r;
   }
 
   getSurfacePosition(angle) {
-    const a = normAngle(angle);
-    const r = this.planetRadius(a);
-    return {
-      x: this.center.x + r * Math.cos(a),
-      y: this.center.y + r * Math.sin(a),
-      angle: a,
-      radius: r,
-    };
+    const a = normAngle(angle), r = this.planetRadius(a);
+    return { x: this.center.x + r * Math.cos(a), y: this.center.y + r * Math.sin(a), angle: a, radius: r };
   }
 
   lightAngle() { return this.sunDir + (gameTime / this.dayLength) * TWO_PI; }
@@ -986,14 +923,9 @@ class Planet {
            this.center.y + R > view.top && this.center.y - R < view.bottom;
   }
 
-  // ---------------- SIMULATION ----------------
   update(dt) {
-    for (const b of [...this.buildings]) {
-      if (b.type === "turret") this.updateTurret(b, dt);
-    }
-    for (const c of [...this.colonists]) {
-      this.updateColonist(c, dt);
-    }
+    for (const b of [...this.buildings]) if (b.type === "turret") this.updateTurret(b, dt);
+    for (const c of [...this.colonists]) this.updateColonist(c, dt);
   }
 
   updateTurret(turret, dt) {
@@ -1002,27 +934,26 @@ class Planet {
 
     const tPos = this.getSurfacePosition(turret.angle);
     const faction = turret.faction || "player";
-    const range = 1100;
+    const range = 1100 + ((turret.tier || 1) - 1) * 80;
+    const dmg = 35 + ((turret.tier || 1) - 1) * 12;
+    const color = faction === "player" ? "#00ff88" : "#ff4466";
 
-    // 1. Target enemy spaceships in orbit / landing
     for (const s of spaceships) {
       if (s.faction === faction) continue;
       if (Math.hypot(s.x - tPos.x, s.y - tPos.y) <= range) {
-        turret.cooldown = 0.75;
-        spawnLaser(tPos.x, tPos.y - 30, s.x, s.y, "#00ff88", 4);
-        s.takeDamage(35);
+        turret.cooldown = 0.72;
+        spawnLaser(tPos.x, tPos.y - 30, s.x, s.y, color, 4);
+        s.takeDamage(dmg);
         return;
       }
     }
-
-    // 2. Target enemy ground units
     for (const c of this.colonists) {
       if (c.faction === faction) continue;
       const cPos = this.getSurfacePosition(c.currentAngle);
       if (Math.hypot(cPos.x - tPos.x, cPos.y - tPos.y) <= range * 0.7) {
-        turret.cooldown = 0.75;
-        spawnLaser(tPos.x, tPos.y - 30, cPos.x, cPos.y, "#00ff88", 3);
-        this.damageUnit(c, 35);
+        turret.cooldown = 0.72;
+        spawnLaser(tPos.x, tPos.y - 30, cPos.x, cPos.y, color, 3);
+        this.damageUnit(c, dmg);
         return;
       }
     }
@@ -1030,14 +961,9 @@ class Planet {
 
   sendToBase(c) {
     if (!c.base || c.base.angle == null || (c.base instanceof Spaceship && c.base.capacity <= 0)) {
-      c.state = "idle";
-      c.targetAngle = normAngle(c.angle + 0.1);
-      c.moving = true;
-      return;
+      c.state = "idle"; c.targetAngle = normAngle(c.angle + 0.1); c.moving = true; return;
     }
-    c.state = "to_base";
-    c.targetAngle = normAngle(c.base.angle);
-    c.moving = true;
+    c.state = "to_base"; c.targetAngle = normAngle(c.base.angle); c.moving = true;
   }
 
   depleteResource(res) {
@@ -1052,27 +978,17 @@ class Planet {
   }
 
   findNearestGroundEnemy(c, maxArcDist) {
-    let best = null;
-    let bestDist = maxArcDist;
-
-    // Check enemy units
+    let best = null, bestDist = maxArcDist;
     for (const other of this.colonists) {
       if (other.faction === c.faction) continue;
       const d = Math.abs(angleDiff(c.currentAngle, other.currentAngle)) * this.baseRadius;
-      if (d < bestDist) {
-        bestDist = d;
-        best = { kind: "unit", ref: other, angle: other.currentAngle };
-      }
+      if (d < bestDist) { bestDist = d; best = { kind: "unit", ref: other, angle: other.currentAngle }; }
     }
-    // Check enemy buildings
     if (!best) {
       for (const b of this.buildings) {
         if ((b.faction || "player") === c.faction) continue;
         const d = Math.abs(angleDiff(c.currentAngle, b.angle)) * this.baseRadius;
-        if (d < bestDist) {
-          bestDist = d;
-          best = { kind: "building", ref: b, angle: b.angle };
-        }
+        if (d < bestDist) { bestDist = d; best = { kind: "building", ref: b, angle: b.angle }; }
       }
     }
     return best;
@@ -1082,41 +998,25 @@ class Planet {
     const k = dt * FRAME;
     c.attackCooldown = Math.max(0, (c.attackCooldown || 0) - dt);
 
-    // Auto-aggro for soldiers & enemy raiders
     if (c.faction === "enemy" || (c.role === "soldier" && (c.state === "idle" || c.state === "attacking"))) {
-      const scanRange = c.faction === "enemy" ? 2500 : 600;
       if (!c.combatTarget) {
-        const found = this.findNearestGroundEnemy(c, scanRange);
-        if (found) {
-          c.combatTarget = found;
-          c.state = "attacking";
-        }
+        const found = this.findNearestGroundEnemy(c, c.faction === "enemy" ? 2600 : 600);
+        if (found) { c.combatTarget = found; c.state = "attacking"; }
       }
     }
 
-    // Combat state execution
     if (c.state === "attacking" && c.combatTarget) {
       const t = c.combatTarget;
       const alive = t.kind === "unit" ? this.colonists.includes(t.ref) : this.buildings.includes(t.ref);
-      if (!alive) {
-        c.combatTarget = null;
-        c.state = "idle";
-        c.moving = false;
-        return;
-      }
-
+      if (!alive) { c.combatTarget = null; c.state = "idle"; c.moving = false; return; }
       const targetAngle = t.kind === "unit" ? t.ref.currentAngle : t.ref.angle;
       const arcDist = Math.abs(angleDiff(c.currentAngle, targetAngle)) * this.baseRadius;
-
-      if (arcDist > c.attackRange) {
-        c.targetAngle = targetAngle;
-        c.moving = true;
-      } else {
+      if (arcDist > c.attackRange) { c.targetAngle = targetAngle; c.moving = true; }
+      else {
         c.moving = false;
         if (c.attackCooldown <= 0) {
           c.attackCooldown = c.attackRate;
-          const myPos = this.getSurfacePosition(c.currentAngle);
-          const tPos = this.getSurfacePosition(targetAngle);
+          const myPos = this.getSurfacePosition(c.currentAngle), tPos = this.getSurfacePosition(targetAngle);
           spawnLaser(myPos.x, myPos.y, tPos.x, tPos.y, c.faction === "player" ? "#ffaa00" : "#ff2222", 2.5);
           if (t.kind === "unit") this.damageUnit(t.ref, c.attack);
           else this.damageBuilding(t.ref, c.attack);
@@ -1125,16 +1025,11 @@ class Planet {
       }
     }
 
-    // Movement along surface
     if (c.moving) {
       const diff = angleDiff(c.currentAngle, c.targetAngle);
       const step = c.moveSpeed / this.baseRadius * 100 * k;
-      if (Math.abs(diff) > step) {
-        c.currentAngle = normAngle(c.currentAngle + Math.sign(diff) * step);
-      } else {
-        c.currentAngle = normAngle(c.targetAngle);
-        c.moving = false;
-      }
+      if (Math.abs(diff) > step) c.currentAngle = normAngle(c.currentAngle + Math.sign(diff) * step);
+      else { c.currentAngle = normAngle(c.targetAngle); c.moving = false; }
       c.angle = c.currentAngle;
       return;
     }
@@ -1142,85 +1037,47 @@ class Planet {
     if (c.state === "mining" && c.targetResource) {
       const res = c.targetResource;
       const amount = Math.min((c.miningSpeed[res.type] ?? 1) * k, c.capacity, res.stock);
-      if (amount > 0) {
-        c.capacity -= amount;
-        res.stock -= amount;
-        c.carrying[res.type] = (c.carrying[res.type] ?? 0) + amount;
-      }
-      if (res.stock <= EPS) {
-        this.depleteResource(res);
-      } else if (c.capacity <= EPS) {
-        this.sendToBase(c);
-      }
+      if (amount > 0) { c.capacity -= amount; res.stock -= amount; c.carrying[res.type] = (c.carrying[res.type] ?? 0) + amount; }
+      if (res.stock <= EPS) this.depleteResource(res);
+      else if (c.capacity <= EPS) this.sendToBase(c);
     } else if (c.state === "to_base") {
       if (!c.base) { c.state = "idle"; return; }
-
       let leftover = {};
-      if (c.base instanceof Spaceship) {
-        leftover = c.base.embarkResources(c.carrying);
-      } else {
-        for (const type in c.carrying) {
-          c.base.resources[type] = (c.base.resources[type] ?? 0) + c.carrying[type];
-        }
-      }
-      c.carrying = leftover;
-      c.capacity = COLONIST_CAPACITY - sumValues(leftover);
-
-      if (Object.keys(leftover).length > 0) {
-        c.state = "idle";
-      } else if (c.targetResource) {
-        c.targetAngle = normAngle(c.targetResource.angle);
-        c.state = "mining";
-        c.moving = true;
-      } else {
-        c.state = "idle";
-      }
+      if (c.base instanceof Spaceship) leftover = c.base.embarkResources(c.carrying);
+      else for (const type in c.carrying) c.base.resources[type] = (c.base.resources[type] ?? 0) + c.carrying[type];
+      c.carrying = leftover; c.capacity = COLONIST_CAPACITY - sumValues(leftover);
+      if (Object.keys(leftover).length > 0) c.state = "idle";
+      else if (c.targetResource) { c.targetAngle = normAngle(c.targetResource.angle); c.state = "mining"; c.moving = true; }
+      else c.state = "idle";
     }
   }
 
-  // ---------------- RENDERING ----------------
   drawImageAt(angle, drawFn) {
-    const pos = this.getSurfacePosition(angle);
-    const pos2 = this.getSurfacePosition(angle + 0.01);
-    ctx.save();
-    ctx.translate(pos.x, pos.y);
-    ctx.rotate(Math.atan2(pos2.y - pos.y, pos2.x - pos.x));
-    drawFn(pos);
-    ctx.restore();
+    const pos = this.getSurfacePosition(angle), pos2 = this.getSurfacePosition(angle + 0.01);
+    ctx.save(); ctx.translate(pos.x, pos.y); ctx.rotate(Math.atan2(pos2.y - pos.y, pos2.x - pos.x));
+    drawFn(pos); ctx.restore();
   }
 
   buildOutline() {
     const path = new Path2D();
-    const steps = 360;
-    for (let i = 0; i <= steps; i++) {
-      const angle = (i / steps) * TWO_PI;
-      const r = this.planetRadius(angle);
-      const x = r * Math.cos(angle);
-      const y = r * Math.sin(angle);
+    for (let i = 0; i <= 360; i++) {
+      const angle = (i / 360) * TWO_PI, r = this.planetRadius(angle);
+      const x = r * Math.cos(angle), y = r * Math.sin(angle);
       if (i === 0) path.moveTo(x, y); else path.lineTo(x, y);
     }
-    path.closePath();
-    return path;
+    path.closePath(); return path;
   }
 
   draw() {
     if (!this.outline) this.outline = this.buildOutline();
-
-    ctx.save();
-    ctx.translate(this.center.x, this.center.y);
-    ctx.fillStyle = this.color;
-    ctx.fill(this.outline);
-    ctx.strokeStyle = lightenColor(this.color, 20);
-    ctx.lineWidth = 2 / zoom;
-    ctx.stroke(this.outline);
-
+    ctx.save(); ctx.translate(this.center.x, this.center.y);
+    ctx.fillStyle = this.color; ctx.fill(this.outline);
+    ctx.strokeStyle = lightenColor(this.color, 20); ctx.lineWidth = 2 / zoom; ctx.stroke(this.outline);
     const R = this.baseRadius * 1.25, la = this.lightAngle(), dx = Math.cos(la), dy = Math.sin(la);
     const g = ctx.createLinearGradient(dx * R, dy * R, -dx * R, -dy * R);
     g.addColorStop(0, "rgba(0,0,10,0)"); g.addColorStop(0.45, "rgba(0,0,10,0)");
     g.addColorStop(0.65, "rgba(0,0,10,0.6)"); g.addColorStop(1, "rgba(0,0,10,0.75)");
-    ctx.fillStyle = g;
-    ctx.fill(this.outline);
-    ctx.restore();
+    ctx.fillStyle = g; ctx.fill(this.outline); ctx.restore();
 
     this.buildings.forEach(b => this.drawObject(b, "building"));
     this.resources.forEach(r => this.drawObject(r, "resource"));
@@ -1231,14 +1088,8 @@ class Planet {
     this.drawImageAt(obj.currentAngle ?? obj.angle, () => {
       if (type === "colonist") {
         ctx.fillStyle = obj.color ?? "#e9c46a";
-        ctx.beginPath();
-        ctx.arc(0, 0, obj.role === "soldier" || obj.faction === "enemy" ? 12 : 10, 0, TWO_PI);
-        ctx.fill();
-        if (obj === this.selectedColonist) {
-          ctx.strokeStyle = "#fff";
-          ctx.lineWidth = 2;
-          ctx.stroke();
-        }
+        ctx.beginPath(); ctx.arc(0, 0, obj.role === "soldier" || obj.faction === "enemy" ? 12 : 10, 0, TWO_PI); ctx.fill();
+        if (obj === this.selectedColonist) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); }
         drawHealthBar(0, -22, 26, obj.hp, obj.maxHp);
       } else if (type === "resource") {
         ctx.fillStyle = resources_colors[obj.type] ?? "#ff00ff";
@@ -1246,128 +1097,66 @@ class Planet {
       } else if (type === "building") {
         const img = getBuildingImage(obj.type);
         const h = (obj.type === "base" || obj.type === "enemy_base") ? 160 : (obj.type === "turret" ? 80 : 100);
-        if (img) {
-          ctx.drawImage(img, -50, -450, 100, 500);
-        } else {
+        if (img) ctx.drawImage(img, -50, -450, 100, 500);
+        else {
           ctx.fillStyle = buildingFallbackColors[obj.type] ?? "#999999";
           ctx.fillRect(-40, -h, 80, h);
           ctx.strokeStyle = obj.faction === "enemy" ? "#ff4444" : "#ffffff";
-          ctx.lineWidth = 2;
-          ctx.strokeRect(-40, -h, 80, h);
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "13px sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(obj.type, 0, -h / 2);
+          ctx.lineWidth = 2; ctx.strokeRect(-40, -h, 80, h);
+          ctx.fillStyle = "#ffffff"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
+          const label = obj.faction === "enemy" && obj.tier ? `${obj.type} T${obj.tier}` : obj.type;
+          ctx.fillText(label, 0, -h / 2);
         }
         drawHealthBar(0, -h - 14, 80, obj.hp, obj.maxHp || 1000);
       }
     });
   }
 
-  // ---------------- INPUT ----------------
   handleRightClick(x, y) {
     const c = this.selectedColonist;
     if (!c || c.faction !== "player") return false;
-
-    const dx = x - this.center.x;
-    const dy = y - this.center.y;
-    const angle = normAngle(Math.atan2(dy, dx));
+    const dx = x - this.center.x, dy = y - this.center.y, angle = normAngle(Math.atan2(dy, dx));
     if (Math.abs(Math.hypot(dx, dy) - this.planetRadius(angle)) >= 500) return false;
 
-    // 1. Right click on an enemy unit -> Attack!
     for (const other of this.colonists) {
-      if (other.faction === "enemy") {
-        const oPos = this.getSurfacePosition(other.currentAngle);
-        if (Math.hypot(oPos.x - x, oPos.y - y) < 55) {
-          releaseColonist(c);
-          c.state = "attacking";
-          c.combatTarget = { kind: "unit", ref: other };
-          c.targetAngle = other.currentAngle;
-          c.moving = true;
-          this.selectedColonist = null;
-          return true;
-        }
+      if (other.faction === "enemy" && Math.hypot(this.getSurfacePosition(other.currentAngle).x - x, this.getSurfacePosition(other.currentAngle).y - y) < 55) {
+        releaseColonist(c); c.state = "attacking"; c.combatTarget = { kind: "unit", ref: other }; c.targetAngle = other.currentAngle; c.moving = true;
+        this.selectedColonist = null; return true;
       }
     }
-
-    // 2. Right click on an enemy building -> Attack!
     for (const b of this.buildings) {
-      if (b.faction === "enemy") {
-        const bPos = this.getSurfacePosition(b.angle);
-        if (Math.hypot(bPos.x - x, bPos.y - y) < 65) {
-          releaseColonist(c);
-          c.state = "attacking";
-          c.combatTarget = { kind: "building", ref: b };
-          c.targetAngle = b.angle;
-          c.moving = true;
-          this.selectedColonist = null;
-          return true;
-        }
+      if (b.faction === "enemy" && Math.hypot(this.getSurfacePosition(b.angle).x - x, this.getSurfacePosition(b.angle).y - y) < 65) {
+        releaseColonist(c); c.state = "attacking"; c.combatTarget = { kind: "building", ref: b }; c.targetAngle = b.angle; c.moving = true;
+        this.selectedColonist = null; return true;
       }
     }
-
-    // 3. Right click on a resource -> Mine
     for (const r of this.resources) {
-      const rPos = this.getSurfacePosition(r.angle);
-      if (Math.hypot(rPos.x - x, rPos.y - y) < 50) {
-        releaseColonist(c);
-        c.state = "mining";
-        c.targetResource = r;
-        r.list_miners.push(c);
-        c.targetAngle = normAngle(r.angle);
-        c.moving = true;
-        this.selectedColonist = null;
-        return true;
+      if (Math.hypot(this.getSurfacePosition(r.angle).x - x, this.getSurfacePosition(r.angle).y - y) < 50) {
+        releaseColonist(c); c.state = "mining"; c.targetResource = r; r.list_miners.push(c); c.targetAngle = normAngle(r.angle); c.moving = true;
+        this.selectedColonist = null; return true;
       }
     }
-
-    // 4. Right click on a factory -> Work
     for (const b of this.buildings) {
-      const bPos = this.getSurfacePosition(b.angle);
-      if (b.factory && Math.hypot(bPos.x - x, bPos.y - y) < 50) {
-        releaseColonist(c);
-        c.assignedFactory = b.factory;
-        b.factory.addWorker();
-        c.state = "working";
-        c.targetAngle = normAngle(b.angle);
-        c.moving = true;
-        this.selectedColonist = null;
-        return true;
+      if (b.factory && Math.hypot(this.getSurfacePosition(b.angle).x - x, this.getSurfacePosition(b.angle).y - y) < 50) {
+        releaseColonist(c); c.assignedFactory = b.factory; b.factory.addWorker(); c.state = "working"; c.targetAngle = normAngle(b.angle); c.moving = true;
+        this.selectedColonist = null; return true;
       }
     }
-
-    // 5. Move to position
-    releaseColonist(c);
-    c.state = "idle";
-    c.targetAngle = angle;
-    c.moving = true;
-    this.selectedColonist = null;
+    releaseColonist(c); c.state = "idle"; c.targetAngle = angle; c.moving = true; this.selectedColonist = null;
     return true;
   }
 
   handleClick(x, y) {
-    const dx = x - this.center.x;
-    const dy = y - this.center.y;
-    const angle = normAngle(Math.atan2(dy, dx));
+    const dx = x - this.center.x, dy = y - this.center.y, angle = normAngle(Math.atan2(dy, dx));
     if (Math.abs(Math.hypot(dx, dy) - this.planetRadius(angle)) >= 500) return false;
-
     for (const c of this.colonists) {
-      if (c.faction !== "player") continue;
-      const cPos = this.getSurfacePosition(c.currentAngle);
-      if (Math.hypot(cPos.x - x, cPos.y - y) < 50) {
-        clearSelection();
-        this.selectedColonist = c;
-        return true;
+      if (c.faction === "player" && Math.hypot(this.getSurfacePosition(c.currentAngle).x - x, this.getSurfacePosition(c.currentAngle).y - y) < 50) {
+        clearSelection(); this.selectedColonist = c; return true;
       }
     }
     for (const b of this.buildings) {
-      if (b.faction === "enemy") continue;
-      const bPos = this.getSurfacePosition(b.angle);
-      if (Math.hypot(bPos.x - x, bPos.y - y) < 55) {
-        clearSelection();
-        if (b.type === "base") selectedBase = b;
-        else selectedBuilding = b;
-        return true;
+      if (b.faction !== "enemy" && Math.hypot(this.getSurfacePosition(b.angle).x - x, this.getSurfacePosition(b.angle).y - y) < 55) {
+        clearSelection(); if (b.type === "base") selectedBase = b; else selectedBuilding = b; return true;
       }
     }
     return false;
@@ -1375,266 +1164,149 @@ class Planet {
 }
 
 // =====================================================================
-//  BUILDING, FLEET & SPAWNING ACTIONS
+//  ACTIONS & UI
 // =====================================================================
 function placeBuilding(planet, base, props) {
   base.number_buildings += 1;
   planet.buildings.push({ angle: base.spawn_angle, faction: "player", hp: 1000, maxHp: 1000, ...props });
   base.spawn_angle += base.number_buildings * (-1) ** base.number_buildings * 100 / planet.baseRadius;
 }
-
 function buildHabitation() {
-  if (!selectedBase) return;
-  const planet = getPlanetOf(selectedBase);
-  if ((selectedBase.resources.structium || 0) < 50) {
-    notify("Not enough structium for a habitation module (50 needed)");
-    return;
-  }
+  if (!selectedBase || (selectedBase.resources.structium || 0) < 50) { notify("Need 50 structium"); return; }
   selectedBase.resources.structium -= 50;
-  placeBuilding(planet, selectedBase, { type: "hab" });
+  placeBuilding(getPlanetOf(selectedBase), selectedBase, { type: "hab" });
 }
-
 function buildTurret() {
-  if (!selectedBase) return;
-  const planet = getPlanetOf(selectedBase);
-  if ((selectedBase.resources.structium || 0) < 60 || (selectedBase.resources.iron || 0) < 40) {
-    notify("Need 60 structium and 40 iron to build a defense turret");
-    return;
-  }
-  selectedBase.resources.structium -= 60;
-  selectedBase.resources.iron -= 40;
-  placeBuilding(planet, selectedBase, { type: "turret", hp: 800, maxHp: 800 });
+  if (!selectedBase || (selectedBase.resources.structium || 0) < 60 || (selectedBase.resources.iron || 0) < 40) { notify("Need 60 structium and 40 iron"); return; }
+  selectedBase.resources.structium -= 60; selectedBase.resources.iron -= 40;
+  placeBuilding(getPlanetOf(selectedBase), selectedBase, { type: "turret", hp: 800, maxHp: 800 });
   notify("Defense turret constructed!", "info");
 }
-
 function buildSpaceship() {
-  if (!selectedBase) return;
-  const planet = getPlanetOf(selectedBase);
-  if ((selectedBase.resources.structium || 0) < 120 || (selectedBase.resources.iron || 0) < 100) {
-    notify("Need 120 structium and 100 iron to build a spaceship");
-    return;
-  }
-  selectedBase.resources.structium -= 120;
-  selectedBase.resources.iron -= 100;
-  const a = selectedBase.angle;
-  const ship = new Spaceship(
-    planet.center.x + (planet.baseRadius + 250) * Math.cos(a),
-    planet.center.y + (planet.baseRadius + 250) * Math.sin(a),
-    22, 120, 4, "player"
-  );
-  spaceships.push(ship);
-  notify("New combat/transport spaceship built in orbit!", "info");
+  if (!selectedBase || (selectedBase.resources.structium || 0) < 120 || (selectedBase.resources.iron || 0) < 100) { notify("Need 120 structium and 100 iron"); return; }
+  selectedBase.resources.structium -= 120; selectedBase.resources.iron -= 100;
+  const planet = getPlanetOf(selectedBase), a = selectedBase.angle;
+  spaceships.push(new Spaceship(planet.center.x + (planet.baseRadius + 250) * Math.cos(a), planet.center.y + (planet.baseRadius + 250) * Math.sin(a), 22, 120, 4, "player", 1));
+  notify("New combat/transport spaceship built!", "info");
 }
-
 function repairSpaceship() {
   const s = selectedSpaceship;
   if (!s || !s.landed) return;
   const base = s.landedPlanet.getBase("player");
-  if (!base) { notify("Need a base on this planet to repair"); return; }
-  if (s.hp >= s.maxHp) { notify("Ship hull already at 100%"); return; }
-  if ((base.resources.iron || 0) < 25) { notify("Need 25 iron to repair ship"); return; }
-  base.resources.iron -= 25;
-  s.hp = Math.min(s.maxHp, s.hp + 120);
+  if (!base || s.hp >= s.maxHp || (base.resources.iron || 0) < 25) { notify("Cannot repair (need 25 iron)"); return; }
+  base.resources.iron -= 25; s.hp = Math.min(s.maxHp, s.hp + 120);
   notify("Spaceship repaired!", "info");
 }
-
 function buildFactory(factoryClass) {
   if (!selectedBase) return;
-  const planet = getPlanetOf(selectedBase);
-  const factory = new factoryClass(selectedBase);
-  const required = factory.requiredResources;
-
-  const missing = Object.entries(required)
-    .filter(([res, needed]) => (selectedBase.resources[res] || 0) < needed)
-    .map(([res, needed]) => `${res} ${Math.floor(selectedBase.resources[res] || 0)}/${needed}`);
-  if (missing.length > 0) {
-    notify(`Not enough resources: ${missing.join(", ")}`);
-    return;
-  }
-
-  for (const res in required) selectedBase.resources[res] -= required[res];
-  placeBuilding(planet, selectedBase, { type: factory.type, factory });
+  const factory = new factoryClass(selectedBase), req = factory.requiredResources;
+  const missing = Object.entries(req).filter(([r, n]) => (selectedBase.resources[r] || 0) < n).map(([r, n]) => `${r} ${Math.floor(selectedBase.resources[r] || 0)}/${n}`);
+  if (missing.length) { notify(`Missing: ${missing.join(", ")}`); return; }
+  for (const r in req) selectedBase.resources[r] -= req[r];
+  placeBuilding(getPlanetOf(selectedBase), selectedBase, { type: factory.type, factory });
 }
-
 function spawnSpecialist(type) {
   if (!selectedBase) return;
   const planet = getPlanetOf(selectedBase);
-  const food = selectedBase.resources.food || 0;
-  const water = selectedBase.resources.water || 0;
-  const housing = 5 * planet.buildings.filter(b => b.type === "hab").length +
-                  10 * planet.buildings.filter(b => b.type === "base").length;
+  const housing = 5 * planet.buildings.filter(b => b.type === "hab").length + 10 * planet.buildings.filter(b => b.type === "base").length;
   const current = planet.colonists.filter(c => c.faction === "player" && c.base === selectedBase).length;
-
-  if (current >= housing) { notify("No housing space left: build a habitation module"); return; }
-  if (food < 10 || water < 5) { notify("Not enough food or water (10 food, 5 water)"); return; }
-
-  selectedBase.resources.food -= 10;
-  selectedBase.resources.water -= 5;
-
-  const colonist = planet.createColonist(selectedBase.spawn_angle, "player", type);
-  if (type === "miner") {
-    colonist.miningSpeed = { iron: 2, copper: 2, structium: 2 };
-  }
-  planet.colonists.push(colonist);
+  if (current >= housing) { notify("No housing space left"); return; }
+  if ((selectedBase.resources.food || 0) < 10 || (selectedBase.resources.water || 0) < 5) { notify("Need 10 food, 5 water"); return; }
+  selectedBase.resources.food -= 10; selectedBase.resources.water -= 5;
+  const c = planet.createColonist(selectedBase.spawn_angle, "player", type);
+  if (type === "miner") c.miningSpeed = { iron: 2, copper: 2, structium: 2 };
+  planet.colonists.push(c);
 }
-
 function transferResources(toSpaceship = false) {
   const s = selectedSpaceship;
   if (!s || !s.landed) return;
   const base = s.landedPlanet.getBase("player");
-  if (!base) { notify("No base on this planet"); return; }
-
+  if (!base) return;
   const resourceType = document.getElementById("resourceType").value;
   const amount = parseInt(document.getElementById("transferAmount").value, 10);
-  if (!resourceType || isNaN(amount) || amount <= 0) {
-    notify("Please select a valid resource type and amount");
-    return;
-  }
-
+  if (!resourceType || isNaN(amount) || amount <= 0) return;
   if (toSpaceship) {
-    if ((base.resources[resourceType] || 0) < amount) { notify("Not enough resources in the base"); return; }
-    if (s.capacity < amount) { notify("Not enough space in the spaceship"); return; }
-    base.resources[resourceType] -= amount;
-    s.capacity -= amount;
-    s.resources[resourceType] = (s.resources[resourceType] || 0) + amount;
+    if ((base.resources[resourceType] || 0) < amount || s.capacity < amount) { notify("Transfer failed"); return; }
+    base.resources[resourceType] -= amount; s.capacity -= amount; s.resources[resourceType] = (s.resources[resourceType] || 0) + amount;
   } else {
-    if ((s.resources[resourceType] || 0) < amount) { notify("Not enough resources in the spaceship"); return; }
-    s.resources[resourceType] -= amount;
-    s.capacity = Math.min(s.max_capacity, s.capacity + amount);
-    base.resources[resourceType] = (base.resources[resourceType] || 0) + amount;
+    if ((s.resources[resourceType] || 0) < amount) { notify("Transfer failed"); return; }
+    s.resources[resourceType] -= amount; s.capacity = Math.min(s.max_capacity, s.capacity + amount); base.resources[resourceType] = (base.resources[resourceType] || 0) + amount;
   }
 }
 
-// =====================================================================
-//  UI PANEL
-// =====================================================================
-function setHTML(id, html) {
-  const el = document.getElementById(id);
-  if (el && el._html !== html) { el.innerHTML = html; el._html = html; }
-}
-function setText(id, text) {
-  const el = document.getElementById(id);
-  if (el && el.textContent !== String(text)) el.textContent = text;
-}
-function setDisplay(id, display) {
-  const el = document.getElementById(id);
-  if (el && el.style.display !== display) el.style.display = display;
-}
-function resourceListHTML(res) {
-  return Object.entries(res)
-    .filter(([, v]) => v > EPS)
-    .map(([type, v]) => `<li>${type}: ${Math.floor(v)}</li>`)
-    .join("");
-}
+function setHTML(id, html) { const el = document.getElementById(id); if (el && el._html !== html) { el.innerHTML = html; el._html = html; } }
+function setText(id, text) { const el = document.getElementById(id); if (el && el.textContent !== String(text)) el.textContent = text; }
+function setDisplay(id, display) { const el = document.getElementById(id); if (el && el.style.display !== display) el.style.display = display; }
+function resourceListHTML(res) { return Object.entries(res).filter(([, v]) => v > EPS).map(([t, v]) => `<li>${t}: ${Math.floor(v)}</li>`).join(""); }
 
 function showColonistPanel() {
-  uiPanel.innerHTML = `
-    <strong>Colonist (<span id="colonistRole"></span>)</strong><br>
-    HP: <span id="colonistHp"></span> | ATK: <span id="colonistAtk"></span><br>
-    State: <span id="colonistState"></span><br>
-    Carrying:<ul id="colonistCarrying"></ul>`;
+  uiPanel.innerHTML = `<strong>Colonist (<span id="colonistRole"></span>)</strong><br>HP: <span id="colonistHp"></span> | ATK: <span id="colonistAtk"></span><br>State: <span id="colonistState"></span><br>Carrying:<ul id="colonistCarrying"></ul>`;
 }
-
 function showBasePanel() {
   const factoryButtons = Object.entries(unlockedFactories).map(([key, cls]) => {
-    const cost = Object.entries(new cls(null).requiredResources)
-      .map(([res, n]) => `${n} ${res}`).join(", ");
+    const cost = Object.entries(new cls(null).requiredResources).map(([res, n]) => `${n} ${res}`).join(", ");
     return `<button data-factory="${key}">Build ${prettyName(key)}</button> (${cost})<br>`;
   }).join("");
-
   uiPanel.innerHTML = `
-    <strong>Base</strong> (HP: <span id="baseHp"></span>)<br>
-    Resources:<ul id="baseResources"></ul>
-    Colonists: <span id="baseColonists"></span><br>
+    <strong>Base</strong> (HP: <span id="baseHp"></span>)<br>Resources:<ul id="baseResources"></ul>Colonists: <span id="baseColonists"></span><br>
     <strong>Units & Fleet:</strong><br>
-    <button id="spawnSpecialist_miner">Miner</button>
-    <button id="spawnSpecialist_soldier">Soldier</button> (10 food, 5 water)<br>
+    <button id="spawnSpecialist_miner">Miner</button> <button id="spawnSpecialist_soldier">Soldier</button> (10 food, 5 water)<br>
     <button id="buildShip">Build Spaceship</button> (120 structium, 100 iron)<br>
     <strong>Buildings:</strong><br>
     <button id="buildHab">Habitation Module</button> (50 structium)<br>
-    <button id="buildTurret">Defense Turret</button> (60 structium, 40 iron)<br>
-    ${factoryButtons}`;
-
+    <button id="buildTurret">Defense Turret</button> (60 structium, 40 iron)<br>${factoryButtons}`;
   document.getElementById("spawnSpecialist_miner").onclick = () => spawnSpecialist("miner");
   document.getElementById("spawnSpecialist_soldier").onclick = () => spawnSpecialist("soldier");
   document.getElementById("buildShip").onclick = buildSpaceship;
   document.getElementById("buildHab").onclick = buildHabitation;
   document.getElementById("buildTurret").onclick = buildTurret;
-  uiPanel.querySelectorAll("[data-factory]").forEach(btn => {
-    btn.onclick = () => buildFactory(unlockedFactories[btn.dataset.factory]);
-  });
+  uiPanel.querySelectorAll("[data-factory]").forEach(btn => { btn.onclick = () => buildFactory(unlockedFactories[btn.dataset.factory]); });
 }
-
 function showBuildingPanel(b) {
-  uiPanel.innerHTML = `
-    <strong>${prettyName(b.type)}</strong><br>
-    HP: <span id="bHp">${b.hp}</span> / ${b.maxHp || 1000}<br>
-    ${b.factory ? 'Number of workers: <span id="buildingWorkers"></span><br>' : ""}`;
+  uiPanel.innerHTML = `<strong>${prettyName(b.type)}</strong><br>HP: <span id="bHp">${b.hp}</span> / ${b.maxHp || 1000}<br>${b.factory ? 'Workers: <span id="buildingWorkers"></span><br>' : ""}`;
 }
-
 function showSpaceshipPanel() {
   uiPanel.innerHTML = `
-    <strong>Spaceship</strong><br>
-    Hull: <span id="shipHp"></span> | Shield: <span id="shipShield"></span><br>
-    Resources:<ul id="spaceshipResources"></ul>
-    Remaining space: <span id="shipCapacity"></span><br>
-    Colonists: <span id="shipColonists"></span><br>
-    <button id="disembarkAll" style="display:none">Disembark colonists</button>
-    <button id="repairShip" style="display:none">Repair Hull (25 iron)</button>
+    <strong>Spaceship</strong><br>Hull: <span id="shipHp"></span> | Shield: <span id="shipShield"></span><br>
+    Resources:<ul id="spaceshipResources"></ul>Space: <span id="shipCapacity"></span> | Colonists: <span id="shipColonists"></span><br>
+    <button id="disembarkAll" style="display:none">Disembark</button>
+    <button id="repairShip" style="display:none">Repair (25 iron)</button>
     <div id="baseSection" style="display:none">
       Base resources:<ul id="baseResources"></ul>
-      <h3>Transfer Resources</h3>
-      <label for="resourceType">Resource Type:</label>
-      <select id="resourceType"></select><br>
-      <label for="transferAmount">Amount:</label>
-      <input type="number" id="transferAmount" min="1" value="10"><br>
-      <button id="transferToBase">Transfer to Base</button>
-      <button id="transferToShip">Transfer to Spaceship</button>
+      <select id="resourceType"></select> <input type="number" id="transferAmount" min="1" value="10" style="width:65px"><br>
+      <button id="transferToBase">To Base</button> <button id="transferToShip">To Ship</button>
     </div>`;
   document.getElementById("disembarkAll").onclick = () => selectedSpaceship?.disembarkAll();
   document.getElementById("repairShip").onclick = repairSpaceship;
   document.getElementById("transferToBase").onclick = () => transferResources(false);
   document.getElementById("transferToShip").onclick = () => transferResources(true);
 }
-
 function refreshResourceSelect(types) {
-  const sel = document.getElementById("resourceType");
-  const signature = types.join("|");
-  if (!sel || sel.dataset.sig === signature) return;
-  const previous = sel.value;
+  const sel = document.getElementById("resourceType"), sig = types.join("|");
+  if (!sel || sel.dataset.sig === sig) return;
+  const prev = sel.value;
   sel.innerHTML = types.map(t => `<option value="${t}">${t}</option>`).join("");
-  if (types.includes(previous)) sel.value = previous;
-  sel.dataset.sig = signature;
+  if (types.includes(prev)) sel.value = prev;
+  sel.dataset.sig = sig;
 }
-
 function updatePanelDynamic() {
   const { type, ref } = lastUIState;
   if (type === "colonist") {
-    setText("colonistRole", capitalize(ref.role));
-    setText("colonistHp", `${Math.ceil(ref.hp)}/${ref.maxHp}`);
-    setText("colonistAtk", ref.attack);
-    setText("colonistState", ref.state);
-    setHTML("colonistCarrying", resourceListHTML(ref.carrying));
+    setText("colonistRole", capitalize(ref.role)); setText("colonistHp", `${Math.ceil(ref.hp)}/${ref.maxHp}`);
+    setText("colonistAtk", ref.attack); setText("colonistState", ref.state); setHTML("colonistCarrying", resourceListHTML(ref.carrying));
   } else if (type === "base") {
-    const planet = getPlanetOf(ref);
-    if (!planet) return;
-    const housing = 5 * planet.buildings.filter(b => b.type === "hab").length +
-                    10 * planet.buildings.filter(b => b.type === "base").length;
-    setText("baseHp", `${Math.ceil(ref.hp)}/${ref.maxHp}`);
-    setHTML("baseResources", resourceListHTML(ref.resources));
+    const planet = getPlanetOf(ref); if (!planet) return;
+    const housing = 5 * planet.buildings.filter(b => b.type === "hab").length + 10 * planet.buildings.filter(b => b.type === "base").length;
+    setText("baseHp", `${Math.ceil(ref.hp)}/${ref.maxHp}`); setHTML("baseResources", resourceListHTML(ref.resources));
     setText("baseColonists", `${planet.colonists.filter(c => c.faction === "player").length}/${housing}`);
   } else if (type === "building") {
-    setText("bHp", Math.ceil(ref.hp));
-    if (ref.factory) setText("buildingWorkers", ref.factory.workers);
+    setText("bHp", Math.ceil(ref.hp)); if (ref.factory) setText("buildingWorkers", ref.factory.workers);
   } else if (type === "spaceship") {
     const s = ref;
-    setText("shipHp", `${Math.ceil(s.hp)}/${s.maxHp}`);
-    setText("shipShield", `${Math.ceil(s.shield)}/${s.maxShield}`);
-    setHTML("spaceshipResources", resourceListHTML(s.resources));
-    setText("shipCapacity", Math.floor(s.capacity));
+    setText("shipHp", `${Math.ceil(s.hp)}/${s.maxHp}`); setText("shipShield", `${Math.ceil(s.shield)}/${s.maxShield}`);
+    setHTML("spaceshipResources", resourceListHTML(s.resources)); setText("shipCapacity", Math.floor(s.capacity));
     setText("shipColonists", `${s.colonists.length}/${s.colonist_capacity}`);
     setDisplay("disembarkAll", s.landed && s.colonists.length > 0 ? "inline-block" : "none");
-
     const base = s.landed ? s.landedPlanet.getBase("player") : null;
     setDisplay("repairShip", base && s.hp < s.maxHp ? "inline-block" : "none");
     setDisplay("baseSection", base ? "block" : "none");
@@ -1644,58 +1316,41 @@ function updatePanelDynamic() {
     }
   }
 }
-
 function updateUIPanel() {
   const currentColonist = planets.find(p => p.selectedColonist)?.selectedColonist ?? null;
-  const target =
-    currentColonist  ? { type: "colonist",  ref: currentColonist } :
-    selectedBase     ? { type: "base",      ref: selectedBase } :
-    selectedBuilding ? { type: "building",  ref: selectedBuilding } :
-    selectedSpaceship? { type: "spaceship", ref: selectedSpaceship } : null;
-
+  const target = currentColonist ? { type: "colonist", ref: currentColonist } :
+    selectedBase ? { type: "base", ref: selectedBase } :
+    selectedBuilding ? { type: "building", ref: selectedBuilding } :
+    selectedSpaceship ? { type: "spaceship", ref: selectedSpaceship } : null;
   if (!target) {
-    if (lastUIState.type !== null) {
-      uiPanel.style.display = "none";
-      uiPanel.innerHTML = "";
-      lastUIState = { type: null, ref: null };
-    }
+    if (lastUIState.type !== null) { uiPanel.style.display = "none"; uiPanel.innerHTML = ""; lastUIState = { type: null, ref: null }; }
     return;
   }
-
   if (lastUIState.ref !== target.ref) {
-    lastUIState = target;
-    uiPanel.style.display = "block";
-    switch (target.type) {
-      case "colonist":  showColonistPanel(); break;
-      case "base":      showBasePanel(); break;
-      case "building":  showBuildingPanel(target.ref); break;
-      case "spaceship": showSpaceshipPanel(); break;
-    }
+    lastUIState = target; uiPanel.style.display = "block";
+    if (target.type === "colonist") showColonistPanel();
+    else if (target.type === "base") showBasePanel();
+    else if (target.type === "building") showBuildingPanel(target.ref);
+    else showSpaceshipPanel();
   }
   updatePanelDynamic();
 }
 
 // =====================================================================
-//  WORLD GENERATION & ENEMY RAIDS
+//  WORLD GENERATION & ESCALATING RAIDS
 // =====================================================================
 class Star {
   constructor(x, y, t) { this.x = x; this.y = y; Object.assign(this, t); }
   draw(view) {
     const R = this.radius * 4;
     if (this.x + R < view.left || this.x - R > view.right || this.y + R < view.top || this.y - R > view.bottom) return;
-    ctx.save();
-    ctx.globalAlpha = 0.3;
+    ctx.save(); ctx.globalAlpha = 0.3;
     const g = ctx.createRadialGradient(this.x, this.y, this.radius * 0.5, this.x, this.y, R);
     g.addColorStop(0, this.color); g.addColorStop(1, "#00000000");
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(this.x, this.y, R, 0, TWO_PI); ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = this.color;
-    ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, TWO_PI); ctx.fill();
-    ctx.restore();
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(this.x, this.y, R, 0, TWO_PI); ctx.fill();
+    ctx.globalAlpha = 1; ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, TWO_PI); ctx.fill(); ctx.restore();
   }
 }
-
 const ZONE_TYPES = ['lava', 'desert', 'jungle', 'rocky', 'ice'];
 
 function generateGalaxy(cfg) {
@@ -1720,26 +1375,16 @@ function generateGalaxy(cfg) {
       const radius = isHome ? 900 + rng() * 200 : 500 + rng() * 1700;
       const a = rng() * TWO_PI;
       const p = new Planet(c.x + Math.cos(a) * orbit, c.y + Math.sin(a) * orbit, radius, 20 + rng() * 20, isHome ? 'jungle' : ZONE_TYPES[zone]);
-      p.star = star;
-      p.sunDir = Math.atan2(star.y - p.center.y, star.x - p.center.x);
+      p.star = star; p.sunDir = Math.atan2(star.y - p.center.y, star.x - p.center.x);
       planets.push(p);
       if (isHome) home = p;
 
-      // Spawn enemy outposts & patrol ships in outer systems (or outer planets of system 0)
-      if (!isHome && (i > 0 || j === n - 1) && rng() < 0.45) {
+      if (!isHome && (i > 0 || j === n - 1) && rng() < 0.48) {
         const outpostAngle = rng() * TWO_PI;
-        p.spawnBase(outpostAngle, "enemy");
-        for (let g = 0; g < 2; g++) {
-          p.colonists.push(p.createColonist(normAngle(outpostAngle + (g - 0.5) * 0.12), "enemy", "soldier"));
-        }
-        const patrolShip = new Spaceship(
-          p.center.x + (p.baseRadius + 600) * Math.cos(outpostAngle),
-          p.center.y + (p.baseRadius + 600) * Math.sin(outpostAngle),
-          16, 60, 2, "enemy"
-        );
-        spaceships.push(patrolShip);
+        p.spawnBase(outpostAngle, "enemy", 1);
+        for (let g = 0; g < 2; g++) p.colonists.push(p.createColonist(normAngle(outpostAngle + (g - 0.5) * 0.12), "enemy", "soldier"));
+        spaceships.push(new Spaceship(p.center.x + (p.baseRadius + 600) * Math.cos(outpostAngle), p.center.y + (p.baseRadius + 600) * Math.sin(outpostAngle), 16, 60, 2, "enemy", 1));
       }
-
       orbit += 9000 + rng() * 3000;
     }
   });
@@ -1749,19 +1394,41 @@ function generateGalaxy(cfg) {
 function spawnEnemyRaid() {
   const targetPlanet = planets.find(p => p.getBase("player"));
   if (!targetPlanet) return;
-  const angle = rng() * TWO_PI;
-  const dist = targetPlanet.baseRadius + 4500;
-  const raider = new Spaceship(
-    targetPlanet.center.x + Math.cos(angle) * dist,
-    targetPlanet.center.y + Math.sin(angle) * dist,
-    18, 60, 3, "enemy"
-  );
-  raider.aiState = "raid";
-  for (let i = 0; i < 3; i++) {
-    raider.colonists.push(targetPlanet.createColonist(0, "enemy", "soldier"));
+
+  raidCount += 1;
+  const tier = getEnemyTier();
+  const shipCount = Math.min(5, 1 + Math.floor((raidCount - 1) / 2) + Math.floor((tier - 1) / 2));
+  const soldiersPerShip = Math.min(5, 2 + Math.floor(tier / 2));
+
+  for (let s = 0; s < shipCount; s++) {
+    const angle = rng() * TWO_PI + s * 0.25;
+    const dist = targetPlanet.baseRadius + 4500 + s * 350;
+    const raider = new Spaceship(
+      targetPlanet.center.x + Math.cos(angle) * dist,
+      targetPlanet.center.y + Math.sin(angle) * dist,
+      18 + tier * 0.8, 60, soldiersPerShip, "enemy", tier
+    );
+    raider.aiState = "raid";
+    for (let i = 0; i < soldiersPerShip; i++) {
+      raider.colonists.push(targetPlanet.createColonist(0, "enemy", "soldier"));
+    }
+    spaceships.push(raider);
   }
-  spaceships.push(raider);
-  notify("WARNING: Enemy raider ship approaching your system!");
+  notify(`WARNING: Raid #${raidCount} (Tier ${tier}) — ${shipCount} enemy ships incoming!`);
+}
+
+function escalateEnemyOutposts() {
+  const tier = getEnemyTier();
+  let upgraded = 0;
+  for (const p of planets) {
+    if (p.getBase("enemy")) {
+      p.upgradeEnemyOutpost(tier);
+      upgraded += 1;
+    }
+  }
+  if (upgraded > 0) {
+    notify(`Enemy outposts reinforced (Tier ${tier})!`, "info");
+  }
 }
 
 // =====================================================================
@@ -1770,9 +1437,18 @@ function spawnEnemyRaid() {
 function update(dt) {
   gameTime += dt;
 
-  // Raid countdown
-  const remaining = Math.max(0, Math.ceil(nextRaidTime - gameTime));
-  setText("raidTimer", remaining);
+  const threat = getThreatLevel();
+  const tier = getEnemyTier();
+  setText("threatLevel", threat.toFixed(2));
+  setText("enemyTier", tier);
+  setText("raidNumber", raidCount + 1);
+  setText("raidTimer", Math.max(0, Math.ceil(nextRaidTime - gameTime)));
+  setText("outpostTimer", Math.max(0, Math.ceil(nextOutpostGrowthTime - gameTime)));
+
+  if (gameTime >= nextOutpostGrowthTime) {
+    escalateEnemyOutposts();
+    nextOutpostGrowthTime = gameTime + settings.outpostGrowthInterval;
+  }
   if (gameTime >= nextRaidTime) {
     spawnEnemyRaid();
     nextRaidTime = gameTime + settings.raidInterval;
@@ -1784,9 +1460,7 @@ function update(dt) {
       if (building.factory) building.factory.process(building.factory.base.resources, dt, planet.lightAt(building.angle));
     }
   }
-  for (const spaceship of [...spaceships]) {
-    spaceship.update(dt);
-  }
+  for (const spaceship of [...spaceships]) spaceship.update(dt);
 }
 
 function render() {
@@ -1794,16 +1468,9 @@ function render() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(zoom, 0, 0, zoom, panX, panY);
 
-  const view = {
-    left: -panX / zoom,
-    top: -panY / zoom,
-    right: (canvas.width - panX) / zoom,
-    bottom: (canvas.height - panY) / zoom,
-  };
+  const view = { left: -panX / zoom, top: -panY / zoom, right: (canvas.width - panX) / zoom, bottom: (canvas.height - panY) / zoom };
   for (const star of stars) star.draw(view);
-  for (const planet of planets) {
-    if (planet.isVisible(view)) planet.draw();
-  }
+  for (const planet of planets) if (planet.isVisible(view)) planet.draw();
   for (const spaceship of spaceships) spaceship.draw();
   updateAndDrawEffects(0.016);
 }
@@ -1812,9 +1479,7 @@ let lastTime = performance.now();
 function frame(now) {
   const dt = Math.min(Math.max((now - lastTime) / 1000, 0), 0.1);
   lastTime = now;
-  update(dt);
-  render();
-  updateUIPanel();
+  update(dt); render(); updateUIPanel();
   requestAnimationFrame(frame);
 }
 
@@ -1825,13 +1490,14 @@ function startGame(seedText, diffKey) {
   settings = DIFFICULTY[diffKey];
   rng = mulberry32(hashSeed(seedText));
   clearSelection();
-  gameTime = 0;
+  gameTime = 0; raidCount = 0;
   nextRaidTime = settings.raidInterval;
+  nextOutpostGrowthTime = settings.outpostGrowthInterval;
   planets = []; spaceships = []; stars = []; projectiles = [];
   const home = generateGalaxy(settings);
 
   const angle = rng() * TWO_PI;
-  home.spawnBase(angle, "player");
+  home.spawnBase(angle, "player", 1);
   const base = home.buildings[0];
   base.resources = { ...settings.start };
   ['iron', 'iron', 'copper', 'water', 'food', 'structium', 'structium', 'silicon'].forEach((t, k) => {
@@ -1839,17 +1505,12 @@ function startGame(seedText, diffKey) {
     home.spawnResource(t, normAngle(angle + d / home.baseRadius), Math.floor(350 * settings.richness));
   });
 
-  // Start with 1 miner & 1 soldier to defend the colony
   home.colonists.push(home.createColonist(normAngle(angle + 0.04), "player", "miner"));
   home.colonists.push(home.createColonist(normAngle(angle - 0.04), "player", "soldier"));
 
   const pos = home.getSurfacePosition(angle);
   centerOn(pos.x, pos.y);
-  spaceships = [new Spaceship(
-    home.center.x + 1.3 * home.baseRadius * Math.cos(angle),
-    home.center.y + 1.3 * home.baseRadius * Math.sin(angle),
-    22, 100, 3, "player"
-  )];
+  spaceships = [new Spaceship(home.center.x + 1.3 * home.baseRadius * Math.cos(angle), home.center.y + 1.3 * home.baseRadius * Math.sin(angle), 22, 100, 3, "player", 1)];
   document.getElementById("hud").textContent = `Seed: ${seedText} | ${settings.label}`;
 }
 
