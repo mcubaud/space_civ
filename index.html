@@ -1314,7 +1314,7 @@ function upgradeBuilding(b) {
     }
   }
   notify(`${prettyName(b.type)} upgraded to Tier ${b.tier}!`, "info");
-  drawObject(b, b.type) 
+  planet.drawObject(b, b.type) 
 }
 function showSpaceshipPanel() {
   uiPanel.innerHTML = `
