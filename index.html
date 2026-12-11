@@ -192,76 +192,28 @@ function drawHealthBar(x, y, width, hp, maxHp, shield = 0, maxShield = 0) {
 // =====================================================================
 //  BUILDING IMAGES & GAME DATA
 // =====================================================================
-const imageCache = new Map(); // key: `${filename}@v${version}` -> { img, status: 'loading'|'ok'|'error' }
-let spriteVersion = 1;
-
-function makeSpriteUrl(filename, version = spriteVersion) {
-  return version > 1 ? `${filename}?v=${encodeURIComponent(version)}` : filename;
-}
-
-function loadSprite(filename, { forceReload = false, version = spriteVersion } = {}) {
-  const key = `${filename}@v${version}`;
-  let entry = imageCache.get(key);
-
-  if (!entry || forceReload) {
+const imageCache = {};
+function loadSprite(filename) {
+  let entry = imageCache[filename];
+  if (!entry) {
     const img = new Image();
-    entry = { filename, version, img, status: "loading" };
-
-    img.onload = () => {
-      entry.status = "ok";
-    };
-    img.onerror = () => {
-      entry.status = "error";
-    };
-
-    img.src = makeSpriteUrl(filename, version);
-    imageCache.set(key, entry);
+    entry = { img, ok: false, failed: false };
+    img.onload = () => { entry.ok = true; };
+    img.onerror = () => { entry.failed = true; };
+    img.src = filename;
+    imageCache[filename] = entry;
   }
-
   return entry;
 }
 
-/**
- * À appeler quand un bâtiment change de tier (upgradeBuilding / upgradeEnemyOutpost)
- * ou quand tu veux forcer le rechargement des PNG sur disque.
- */
-function invalidateBuildingSprites(type = null, tier = null, { bumpVersion = true } = {}) {
-  if (bumpVersion) spriteVersion += 1;
-
-  if (!type) {
-    imageCache.clear();
-    return;
-  }
-
-  const candidates = tier && tier > 1
-    ? [`${type}_t${tier}.png`, `${type}.png`]
-    : [`${type}.png`];
-
-  for (const [key, entry] of imageCache.entries()) {
-    if (candidates.includes(entry.filename)) {
-      imageCache.delete(key);
-    }
-  }
-
-  // Pré-déclenche le chargement de la nouvelle version
-  for (const file of candidates) {
-    loadSprite(file, { forceReload: true, version: spriteVersion });
-  }
-}
-
-/**
- * Retourne l'image du tier demandé si disponible, sinon repli sur <type>.png.
- * Renvoie null si le PNG ciblé est encore en cours de chargement (pour garder le rendu).
- */
 function getBuildingImage(name, tier = 1) {
   if (tier > 1) {
-    const tieredEntry = loadSprite(`${name}_t${tier}.png`);
-    if (tieredEntry.status === "ok") return tieredEntry.img;
-    if (tieredEntry.status === "loading") return null;
+    const tiered = loadSprite(`${name}_t${tier}.png`);
+    if (tiered.ok) return tiered.img;
+    if (!tiered.failed) return null; // encore en cours de chargement
   }
-
-  const baseEntry = loadSprite(`${name}.png`);
-  return baseEntry.status === "ok" ? baseEntry.img : null;
+  const base = loadSprite(`${name}.png`);
+  return base.ok ? base.img : null;
 }
 
 const resources_colors = {
@@ -451,11 +403,6 @@ document.addEventListener("keydown", (e) => {
     case "+":
     case "=": zoomAt(canvas.width / 2, canvas.height / 2, 1.1); break;
     case "-": zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.1); break;
-    case "r": {
-      invalidateBuildingSprites(null, null, { bumpVersion: true });
-      notify("Sprites reloaded", "info");
-      break;
-    }
   }
 });
 
@@ -856,8 +803,6 @@ class Planet {
     if (targetTier <= this.outpostTier && this.buildings.filter(b => b.faction === "enemy" && b.type === "turret").length >= targetTier + 1) return;
 
     this.outpostTier = Math.max(this.outpostTier, targetTier);
-    invalidateBuildingSprites("enemy_base", this.outpostTier, { bumpVersion: true });
-    invalidateBuildingSprites("turret", this.outpostTier, { bumpVersion: true });
     base.tier = this.outpostTier;
     base.maxHp = Math.round(1200 * (1 + (this.outpostTier - 1) * 0.45));
     base.hp = Math.min(base.maxHp, base.hp + 450);
@@ -1160,7 +1105,7 @@ class Planet {
         ctx.fillStyle = resources_colors[obj.type] ?? "#ff00ff";
         ctx.fillRect(-8, -8, 16, 16);
       } else if (type === "building") {
-        const img = (obj.type);
+        const img = getBuildingImage(obj.type);
         const h = (obj.type === "base" || obj.type === "enemy_base") ? 160 : (obj.type === "turret" ? 80 : 100);
         if (img) ctx.drawImage(img, -50, -450, 100, 500);
         else {
@@ -1357,7 +1302,6 @@ function upgradeBuilding(b) {
   base.resources.structium -= costStructium;
   base.resources.iron -= costIron;
   b.tier = tier + 1;
-  invalidateBuildingSprites(b.type, b.tier, { bumpVersion: true });
   b.maxHp = Math.round((b.maxHp || 1000) * 1.35);
   b.hp = b.maxHp;
 
