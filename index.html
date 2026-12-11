@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Modular Multi-Planet View - Escalating Combat</title>
+  <title>Modular Multi-Planet View - Escalating Combat & Trade</title>
   <style>
     body { margin: 0; overflow: hidden; font-family: sans-serif; }
     canvas { display: block; background: #000; }
@@ -282,6 +282,15 @@ function getPlanetOf(building) {
   return planets.find(p => p.buildings.includes(building));
 }
 
+function getAllPlayerBases() {
+  const list = [];
+  for (const p of planets) {
+    const b = p.getBase("player");
+    if (b) list.push({ planet: p, base: b });
+  }
+  return list;
+}
+
 function releaseColonist(c) {
   if (c.targetResource) {
     c.targetResource.list_miners = c.targetResource.list_miners.filter(m => m !== c);
@@ -413,7 +422,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // =====================================================================
-//  SPACESHIP (SCALING BY TIER + COLONY SHIP)
+//  SPACESHIP (COMBAT, COLONY & AUTOMATED TRADE SHIP)
 // =====================================================================
 class Spaceship {
   constructor(x, y, speed = 20, capacity = 100, colonist_capacity = 2, faction = "player", tier = 1, kind = "combat") {
@@ -434,22 +443,27 @@ class Spaceship {
     this.heading = -Math.PI / 2;
 
     this.faction = faction;
-    this.kind = kind; // "combat" | "colony"
+    this.kind = kind; // "combat" | "colony" | "trade"
     this.tier = tier;
-    const scale = faction === "enemy" ? 1 + (tier - 1) * 0.35 : (kind === "colony" ? 0.85 : 1);
+    const scale = faction === "enemy" ? 1 + (tier - 1) * 0.35 : (kind === "combat" ? 1 : 0.85);
 
     this.maxHp = Math.round((faction === "player" ? 300 : 210) * scale);
     this.hp = this.maxHp;
     this.maxShield = Math.round((faction === "player" ? 150 : 75) * scale);
     this.shield = this.maxShield;
     this.shieldRegenDelay = 0;
-    this.attackDamage = kind === "colony" ? 6 : Math.round((faction === "player" ? 28 : 19) * (1 + (tier - 1) * 0.25));
-    this.attackRange = kind === "colony" ? 350 : (950 + (faction === "enemy" ? Math.min(350, (tier - 1) * 70) : 0));
+    this.attackDamage = kind === "combat" ? Math.round((faction === "player" ? 28 : 19) * (1 + (tier - 1) * 0.25)) : 5;
+    this.attackRange = kind === "combat" ? (950 + (faction === "enemy" ? Math.min(350, (tier - 1) * 70) : 0)) : 300;
     this.fireCooldown = 0;
     this.fireRate = Math.max(0.35, 0.68 - (faction === "enemy" ? (tier - 1) * 0.05 : 0));
     this.combatTarget = null;
     this.aiState = "patrol";
     this.homeAnchor = { x, y };
+
+    // Trade ship state
+    this.autoTrade = (kind === "trade");
+    this.tradeRouteIndex = 0;
+    this.tradeStatus = "Idle";
   }
 
   canDeployBase() {
@@ -477,7 +491,6 @@ class Spaceship {
     const newBase = planet.getBase("player");
     newBase.resources = { ...this.resources };
 
-    // Disembark colonists and attach them to the new base
     const embarked = [...this.colonists];
     this.colonists = [];
     for (const c of embarked) {
@@ -490,7 +503,6 @@ class Spaceship {
       c.base = newBase;
     }
 
-    // Also re-link existing idle player colonists on the planet
     for (const c of planet.colonists) {
       if (c.faction === "player" && !c.base) c.base = newBase;
     }
@@ -504,6 +516,104 @@ class Spaceship {
     spawnExplosion(this.x, this.y, 60, "#4ecdc4");
     notify("Colony ship deployed as a new planetary base!", "info");
     return true;
+  }
+
+  // Trade ship logic executed immediately upon landing on a planet
+  evaluateTradeDecision() {
+    if (this.kind !== "trade" || !this.autoTrade || !this.landed || !this.landedPlanet) return;
+
+    const allBases = getAllPlayerBases();
+    const currentEntry = allBases.find(entry => entry.planet === this.landedPlanet);
+
+    // If landed on a planet without a player base, head to the first player base
+    if (!currentEntry) {
+      if (allBases.length > 0) {
+        const dest = allBases[0];
+        this.tradeStatus = "Heading to first colony";
+        this.takeOff();
+        this.landOnPlanet(dest.planet, dest.base.angle);
+      } else {
+        this.tradeStatus = "No player base found";
+      }
+      return;
+    }
+
+    const currentBase = currentEntry.base;
+
+    // 1. Unload any cargo currently in the hold into this base
+    for (const resType in this.resources) {
+      const qty = this.resources[resType];
+      if (qty > EPS) {
+        currentBase.resources[resType] = (currentBase.resources[resType] || 0) + qty;
+      }
+    }
+    this.resources = {};
+    this.capacity = this.max_capacity;
+
+    // Need at least 2 player bases to trade between planets
+    if (allBases.length < 2) {
+      this.tradeStatus = "Waiting for 2nd colony";
+      return;
+    }
+
+    // 2. Compute total empire stock per resource (relative thresholds)
+    const totalEmpire = {};
+    for (const { base } of allBases) {
+      for (const [res, amount] of Object.entries(base.resources)) {
+        if (amount > EPS) totalEmpire[res] = (totalEmpire[res] || 0) + amount;
+      }
+    }
+
+    const numBases = allBases.length;
+    let bestTrade = null;
+    let bestScore = 0;
+
+    // 3. Look for a resource that is HIGH here (> 1.25x average) and LOW on another base (< 0.75x average)
+    for (const [res, total] of Object.entries(totalEmpire)) {
+      if (total < 15) continue;
+      const avg = total / numBases;
+      const localStock = currentBase.resources[res] || 0;
+      const highThreshold = avg * 1.25;
+      const lowThreshold = avg * 0.75;
+
+      if (localStock <= highThreshold) continue;
+
+      for (const other of allBases) {
+        if (other.base === currentBase) continue;
+        const remoteStock = other.base.resources[res] || 0;
+        if (remoteStock < lowThreshold) {
+          const surplus = localStock - avg;
+          const deficit = avg - remoteStock;
+          const score = (surplus + deficit) / total;
+          if (score > bestScore) {
+            bestScore = score;
+            bestTrade = {
+              resource: res,
+              destPlanet: other.planet,
+              destBase: other.base,
+              amount: Math.min(this.capacity, Math.floor(surplus * 0.65), Math.floor(localStock - avg * 0.9))
+            };
+          }
+        }
+      }
+    }
+
+    // 4. Execute transfer if a profitable route is found, otherwise fly empty to the next base
+    if (bestTrade && bestTrade.amount >= 5) {
+      currentBase.resources[bestTrade.resource] -= bestTrade.amount;
+      this.resources[bestTrade.resource] = bestTrade.amount;
+      this.capacity -= bestTrade.amount;
+      this.tradeStatus = `Delivering ${bestTrade.amount} ${bestTrade.resource}`;
+      this.takeOff();
+      this.landOnPlanet(bestTrade.destPlanet, bestTrade.destBase.angle);
+    } else {
+      const otherBases = allBases.filter(b => b.base !== currentBase);
+      const nextTarget = otherBases[this.tradeRouteIndex % otherBases.length];
+      this.tradeRouteIndex = (this.tradeRouteIndex + 1) % otherBases.length;
+      this.tradeStatus = "Empty patrol to next colony";
+      this.takeOff();
+      this.landOnPlanet(nextTarget.planet, nextTarget.base.angle);
+    }
   }
 
   takeDamage(amount) {
@@ -529,6 +639,14 @@ class Spaceship {
   }
 
   updateAI(dt) {
+    // Trade ship idle check when waiting for a 2nd colony
+    if (this.faction === "player" && this.kind === "trade" && this.autoTrade && this.landed && !this.moving) {
+      if (this.tradeStatus === "Waiting for 2nd colony" && getAllPlayerBases().length >= 2) {
+        this.evaluateTradeDecision();
+      }
+      return;
+    }
+
     if (this.faction !== "enemy") return;
 
     const playerShip = spaceships.find(s => s.faction === "player" && Math.hypot(s.x - this.x, s.y - this.y) < 3800);
@@ -649,6 +767,13 @@ class Spaceship {
     this.landed = true;
     planet.spaceships.push(this);
     this.heading = this.angle;
+
+    // Trade ship takes an immediate decision upon landing and departs
+    if (this.faction === "player" && this.kind === "trade" && this.autoTrade) {
+      this.evaluateTradeDecision();
+      return;
+    }
+
     if (this.faction === "player" && !planet.getBase("player")) {
       for (const c of planet.colonists) {
         if (c.faction === "player" && !c.base) {
@@ -762,6 +887,14 @@ class Spaceship {
       ctx.strokeStyle = "#4ecdc4";
       ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(0, 4, 14, 0, TWO_PI); ctx.stroke();
+    } else if (this.kind === "trade") {
+      // Wide freighter hull in gold/amber
+      ctx.fillStyle = "#ffd166";
+      ctx.beginPath();
+      ctx.moveTo(0, -34); ctx.lineTo(24, -10); ctx.lineTo(28, 28); ctx.lineTo(-28, 28); ctx.lineTo(-24, -10);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#06d6a0";
+      ctx.fillRect(-14, -4, 28, 22);
     } else {
       ctx.fillStyle = this.faction === "player" ? "#ffffff" : (this.tier >= 3 ? "#ff2a85" : "#ff4d4d");
       ctx.beginPath();
@@ -781,6 +914,11 @@ class Spaceship {
       ctx.font = "11px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("COLONY", this.x, this.y - 56);
+    } else if (this.kind === "trade") {
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("TRADE", this.x, this.y - 56);
     }
     drawHealthBar(this.x, this.y - 48, 70, this.hp, this.maxHp, this.shield, this.maxShield);
   }
@@ -1287,6 +1425,26 @@ function buildColonyShip() {
   selectedSpaceship = ship;
   notify("Colony ship launched! Land on an unclaimed planet and deploy it.", "info");
 }
+function buildTradeShip() {
+  if (!selectedBase) return;
+  const res = selectedBase.resources;
+  if ((res.structium || 0) < 100 || (res.iron || 0) < 80 || (res.copper || 0) < 40) {
+    notify("Need 100 structium, 80 iron, 40 copper");
+    return;
+  }
+  res.structium -= 100; res.iron -= 80; res.copper -= 40;
+  const planet = getPlanetOf(selectedBase), a = selectedBase.angle;
+  const ship = new Spaceship(
+    planet.center.x + (planet.baseRadius + 260) * Math.cos(a),
+    planet.center.y + (planet.baseRadius + 260) * Math.sin(a),
+    24, 180, 1, "player", 1, "trade"
+  );
+  spaceships.push(ship);
+  ship.landOnPlanet(planet, selectedBase.angle);
+  clearSelection();
+  selectedSpaceship = ship;
+  notify("Trade ship launched! Landing to evaluate empire stock.", "info");
+}
 function repairSpaceship() {
   const s = selectedSpaceship;
   if (!s || !s.landed) return;
@@ -1350,6 +1508,7 @@ function showBasePanel() {
     <strong>Units & Fleet:</strong><br>
     <button id="spawnSpecialist_miner">Miner</button> <button id="spawnSpecialist_soldier">Soldier</button> (10 food, 5 water)<br>
     <button id="buildShip">Build Spaceship</button> (120 structium, 100 iron)<br>
+    <button id="buildTradeShip">Build Trade Ship</button> (100 structium, 80 iron, 40 copper)<br>
     <button id="buildColonyShip">Build Colony Ship</button> (180 structium, 120 iron, 40 food, 40 water)<br>
     <strong>Buildings:</strong><br>
     <button id="buildHab">Habitation Module</button> (50 structium)<br>
@@ -1357,6 +1516,7 @@ function showBasePanel() {
   document.getElementById("spawnSpecialist_miner").onclick = () => spawnSpecialist("miner");
   document.getElementById("spawnSpecialist_soldier").onclick = () => spawnSpecialist("soldier");
   document.getElementById("buildShip").onclick = buildSpaceship;
+  document.getElementById("buildTradeShip").onclick = buildTradeShip;
   document.getElementById("buildColonyShip").onclick = buildColonyShip;
   document.getElementById("buildHab").onclick = buildHabitation;
   document.getElementById("buildTurret").onclick = buildTurret;
@@ -1404,6 +1564,10 @@ function showSpaceshipPanel() {
   uiPanel.innerHTML = `
     <strong><span id="shipKindLabel">Spaceship</span></strong><br>
     Hull: <span id="shipHp"></span> | Shield: <span id="shipShield"></span><br>
+    <div id="tradeSection" style="display:none;margin:4px 0;padding:4px;background:rgba(255,209,102,0.12);border-radius:4px">
+      Route: <span id="tradeStatus"></span><br>
+      <button id="toggleAutoTradeBtn"></button>
+    </div>
     Resources:<ul id="spaceshipResources"></ul>Space: <span id="shipCapacity"></span> | Colonists: <span id="shipColonists"></span><br>
     <button id="deployBaseBtn" class="deploy" style="display:none">Deploy as Base</button><br>
     <button id="disembarkAll" style="display:none">Disembark</button>
@@ -1414,6 +1578,12 @@ function showSpaceshipPanel() {
       <button id="transferToBase">To Base</button> <button id="transferToShip">To Ship</button>
     </div>`;
   document.getElementById("deployBaseBtn").onclick = () => selectedSpaceship?.deployAsBase();
+  document.getElementById("toggleAutoTradeBtn").onclick = () => {
+    const s = selectedSpaceship;
+    if (!s || s.kind !== "trade") return;
+    s.autoTrade = !s.autoTrade;
+    if (s.autoTrade && s.landed) s.evaluateTradeDecision();
+  };
   document.getElementById("disembarkAll").onclick = () => selectedSpaceship?.disembarkAll();
   document.getElementById("repairShip").onclick = repairSpaceship;
   document.getElementById("transferToBase").onclick = () => transferResources(false);
@@ -1441,8 +1611,14 @@ function updatePanelDynamic() {
     setText("bHp", Math.ceil(ref.hp)); if (ref.factory) setText("buildingWorkers", ref.factory.workers);
   } else if (type === "spaceship") {
     const s = ref;
-    setText("shipKindLabel", s.kind === "colony" ? "Colony Ship" : "Spaceship");
+    const title = s.kind === "colony" ? "Colony Ship" : (s.kind === "trade" ? "Trade Ship" : "Spaceship");
+    setText("shipKindLabel", title);
     setText("shipHp", `${Math.ceil(s.hp)}/${s.maxHp}`); setText("shipShield", `${Math.ceil(s.shield)}/${s.maxShield}`);
+    setDisplay("tradeSection", s.kind === "trade" ? "block" : "none");
+    if (s.kind === "trade") {
+      setText("tradeStatus", s.tradeStatus);
+      setText("toggleAutoTradeBtn", s.autoTrade ? "Auto-trade: ON" : "Auto-trade: OFF");
+    }
     setHTML("spaceshipResources", resourceListHTML(s.resources)); setText("shipCapacity", Math.floor(s.capacity));
     setText("shipColonists", `${s.colonists.length}/${s.colonist_capacity}`);
     setDisplay("deployBaseBtn", s.canDeployBase() ? "inline-block" : "none");
