@@ -1273,7 +1273,45 @@ function showBasePanel() {
   uiPanel.querySelectorAll("[data-factory]").forEach(btn => { btn.onclick = () => buildFactory(unlockedFactories[btn.dataset.factory]); });
 }
 function showBuildingPanel(b) {
-  uiPanel.innerHTML = `<strong>${prettyName(b.type)}</strong><br>HP: <span id="bHp">${b.hp}</span> / ${b.maxHp || 1000}<br>${b.factory ? 'Workers: <span id="buildingWorkers"></span><br>' : ""}`;
+  const tier = b.tier || 1;
+  const costS = 60 * tier, costI = 50 * tier;
+  uiPanel.innerHTML = `
+    <strong>${prettyName(b.type)} (Tier <span id="bTier">${tier}</span>)</strong><br>
+    HP: <span id="bHp">${b.hp}</span> / <span id="bMaxHp">${b.maxHp || 1000}</span><br>
+    ${b.factory ? 'Workers: <span id="buildingWorkers"></span><br>' : ""}
+    ${tier < 5 ? `<button id="upgradeBtn">Upgrade to T${tier + 1} (${costS} structium, ${costI} iron)</button>` : "<em>Max Tier</em>"}`;
+  const btn = document.getElementById("upgradeBtn");
+  if (btn) btn.onclick = () => { upgradeBuilding(b); showBuildingPanel(b); };
+}
+function upgradeBuilding(b) {
+  if (!b || b.faction === "enemy") return;
+  const planet = getPlanetOf(b);
+  const base = planet?.getBase("player");
+  if (!base) { notify("Need a base on this planet"); return; }
+
+  const tier = b.tier || 1;
+  if (tier >= 5) { notify("Maximum tier (T5) reached!", "info"); return; }
+
+  const costStructium = 60 * tier;
+  const costIron = 50 * tier;
+  if ((base.resources.structium || 0) < costStructium || (base.resources.iron || 0) < costIron) {
+    notify(`Need ${costStructium} structium and ${costIron} iron to upgrade to T${tier + 1}`);
+    return;
+  }
+
+  base.resources.structium -= costStructium;
+  base.resources.iron -= costIron;
+  b.tier = tier + 1;
+  b.maxHp = Math.round((b.maxHp || 1000) * 1.35);
+  b.hp = b.maxHp;
+
+  // Bonus de production pour les usines
+  if (b.factory) {
+    for (const out in b.factory.outputResources) {
+      b.factory.outputResources[out] *= 1.3;
+    }
+  }
+  notify(`${prettyName(b.type)} upgraded to Tier ${b.tier}!`, "info");
 }
 function showSpaceshipPanel() {
   uiPanel.innerHTML = `
