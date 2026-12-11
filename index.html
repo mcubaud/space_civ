@@ -193,17 +193,27 @@ function drawHealthBar(x, y, width, hp, maxHp, shield = 0, maxShield = 0) {
 //  BUILDING IMAGES & GAME DATA
 // =====================================================================
 const imageCache = {};
-function getBuildingImage(name) {
-  let entry = imageCache[name];
+function loadSprite(filename) {
+  let entry = imageCache[filename];
   if (!entry) {
     const img = new Image();
-    entry = { img, ok: false };
+    entry = { img, ok: false, failed: false };
     img.onload = () => { entry.ok = true; };
-    img.onerror = () => { entry.ok = false; };
-    img.src = `${name}.png`;
-    imageCache[name] = entry;
+    img.onerror = () => { entry.failed = true; };
+    img.src = filename;
+    imageCache[filename] = entry;
   }
-  return entry.ok ? entry.img : null;
+  return entry;
+}
+
+function getBuildingImage(name, tier = 1) {
+  if (tier > 1) {
+    const tiered = loadSprite(`${name}_t${tier}.png`);
+    if (tiered.ok) return tiered.img;
+    if (!tiered.failed) return null; // encore en cours de chargement
+  }
+  const base = loadSprite(`${name}.png`);
+  return base.ok ? base.img : null;
 }
 
 const resources_colors = {
