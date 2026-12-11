@@ -208,6 +208,8 @@ function loadSprite(filename) {
 
 function getBuildingImage(name, tier = 1) {
   if (tier > 1) {
+    const imname = `${name}_t${tier}.png`;
+    console.log(imname);
     const tiered = loadSprite(`${name}_t${tier}.png`);
     if (tiered.ok) return tiered.img;
     if (!tiered.failed) return null; // encore en cours de chargement
@@ -1312,6 +1314,7 @@ function upgradeBuilding(b) {
     }
   }
   notify(`${prettyName(b.type)} upgraded to Tier ${b.tier}!`, "info");
+  drawObject(b, b.type) 
 }
 function showSpaceshipPanel() {
   uiPanel.innerHTML = `
