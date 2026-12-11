@@ -4,197 +4,55 @@
   <meta charset="UTF-8" />
   <title>Modular Multi-Planet View</title>
   <style>
-    body { margin: 0; overflow: hidden; }
+    body { margin: 0; overflow: hidden; font-family: sans-serif; }
     canvas { display: block; background: #000; }
+    .panel {
+      position: absolute;
+      background: rgba(20,20,30,0.9);
+      color: white;
+      padding: 10px 15px;
+      border-radius: 10px;
+      font-size: 14px;
+      z-index: 10;
+      min-width: 200px;
+    }
+    #uiPanel { top: 20px; left: 20px; display: none; max-height: 600px; overflow: auto; }
+    #uiPanel ul { margin: 4px 0; padding-left: 20px; }
+    #techTreePanel { top: 20px; right: 20px; }
+    #notifications {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+      z-index: 20; display: flex; flex-direction: column; gap: 6px;
+      align-items: center; pointer-events: none;
+    }
+    .toast {
+      background: rgba(180, 40, 40, 0.92); color: white; padding: 8px 14px;
+      border-radius: 8px; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+    }
   </style>
 </head>
 <body>
 <canvas id="gameCanvas"></canvas>
-<div id="uiPanel" style="
-  position: absolute;
-  top: 20px;
-  left: 20px;
-  background: rgba(20,20,30,0.9);
-  color: white;
-  padding: 10px 15px;
-  border-radius: 10px;
-  font-family: sans-serif;
-  font-size: 14px;
-  display: none;
-  z-index: 10;
-  min-width: 200px;
-  max_height: 600px;
-  overflow: scroll;
-">
-</div>
-<div id="techTreePanel" style="
-  position: absolute;
-  top: 20px;
-  right: 20px;
-  background: rgba(20,20,30,0.9);
-  color: white;
-  padding: 10px 15px;
-  border-radius: 10px;
-  font-family: sans-serif;
-  font-size: 14px;
-  display: block;
-  z-index: 10;
-  min-width: 200px;
-">
-</div>
+<div id="uiPanel" class="panel"></div>
+<div id="techTreePanel" class="panel">Tech tree (coming soon)</div>
+<div id="notifications"></div>
+
 <script>
-const canvas = document.getElementById("gameCanvas");
-const ctx = canvas.getContext("2d");
-resizeCanvas();
-window.addEventListener("resize", resizeCanvas);
+"use strict";
 
-function resizeCanvas() {
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
-}
+// =====================================================================
+//  CONSTANTS & HELPERS
+// =====================================================================
+const TWO_PI = Math.PI * 2;
+const FRAME = 60;                 // all per-frame rates were tuned for 60 fps: rate * dt * FRAME
+const EPS = 1e-6;
+const COLONIST_CAPACITY = 20;
+const MIN_ZOOM = 0.002, MAX_ZOOM = 4;
 
-// Global view transforms
-let zoom = 1;
-let panX = 0, panY = 0;
-let isDragging = false;
-let lastMouseX = 0, lastMouseY = 0;
-let list_resources = ['iron', 'copper', 'food', 'water', 'silicon', 'gold', 'crystal', 'structium'];
-let resources_colors = {
-  iron: "#99aaad",
-  copper: "#f2a049",
-  food: "#07ab2a",
-  water: "#0048ff",
-  silicon: "#cccccc",
-  gold: "#ffd700",
-  crystal: "#00ffff",
-  structium: "#cc6600",
-	lava: "#f5544c",
-	spice: "#d6b66b",
-	uranium: "#99c491",
-	neurocells: "#ff8aff"
-};
-
-var planetTypes = ['desert', 'jungle', 'lava', 'ice', 'rocky'];
-
-var planetColors = {
-  desert: '#d2b48c',
-  jungle: '#228b22',
-  lava: '#ff4500',
-  ice: '#add8e6',
-  rocky: '#888888'
-};
-
-var resourceBias = {
-  desert: ['iron', 'iron','silicon', 'silicon', 'silicon', 'gold', 'gold', 'food', 'structium', 'structium', 'spice'],
-  jungle: ['food','food','food','food','water','water', 'water', 'structium', 'neurocells'],
-  lava: ['iron', 'iron', 'iron', 'copper', 'gold', 'structium', 'structium', 'lava'],
-  ice: ['water', 'water', 'water', 'water', 'crystal', 'crystal', 'silicon', 'structium'],
-  rocky: ['iron','iron', 'copper', 'copper', 'silicon', 'silicon', 'water', 'structium', 'structium', 'uranium']
-};
-
-let lastUIState = { type: null, ref: null };
-
-canvas.addEventListener("wheel", (e) => {
-  e.preventDefault();
-  
-  const mouseX = e.clientX;
-  const mouseY = e.clientY;
-
-  const worldX = (mouseX - panX) / zoom;
-  const worldY = (mouseY - panY) / zoom;
-
-  const zoomFactor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-  zoom *= zoomFactor;
-
-  // Adjust pan to keep zoom centered at mouse
-  panX = mouseX - worldX * zoom;
-  panY = mouseY - worldY * zoom;
-});
-
-
-canvas.addEventListener("mousedown", (e) => {
-  isDragging = true;
-  lastMouseX = e.clientX;
-  lastMouseY = e.clientY;
-});
-canvas.addEventListener("mousemove", (e) => {
-  if (isDragging) {
-    let dx = e.clientX - lastMouseX;
-    let dy = e.clientY - lastMouseY;
-    panX += dx;
-    panY += dy;
-    lastMouseX = e.clientX;
-    lastMouseY = e.clientY;
-  }
-});
-canvas.addEventListener("mouseup", () => isDragging = false);
-canvas.addEventListener("mouseleave", () => isDragging = false);
-
-document.onkeydown=function(e){
-  if(e.key === "Escape"){
-    planets.forEach(p=>{
-      p.selectedColonist=null;
-    });
-    selectedBase = null;
-    selectedSpaceship = null;
-    
-  }
-	if(e.key ==="c"){
-		if(selectedSpaceship){
-			panX = document.querySelector("body").clientWidth/2 - selectedSpaceship.x * zoom;
-			panY = document.querySelector("body").clientHeight/2 - selectedSpaceship.y * zoom;
-			return
-		}
-		for(let p of planets){
-			if(p.selectedColonist){
-				let pos = p.getSurfacePosition(p.selectedColonist.angle);
-				panX = document.querySelector("body").clientWidth/2 - pos.x * zoom;
-				panY = document.querySelector("body").clientHeight/2 - pos.y * zoom;
-				return
-			}
-			if(selectedBase && p.buildings.find(b=>b==selectedBase)){
-				let pos = p.getSurfacePosition(selectedBase.angle);
-				panX = document.querySelector("body").clientWidth/2 - pos.x * zoom;
-				panY = document.querySelector("body").clientHeight/2 - pos.y * zoom;
-				return
-			}
-		}
-	}
-  if(e.key === "i"){
-    //find an idle colonist
-    planets.forEach(p=>{
-      p.colonists.filter(x => x !== p.selectedColonist).forEach(c=>{
-        if((c.state === "idle")){
-          p.selectedColonist = c;
-          return
-        }
-      });
-      return
-    });
-    
-  }
-  if(e.key === "s"){
-    //find an idle colonist
-    selectedSpaceship = spaceships.find(s=>!s.moving);
-    
-  }
-  if(e.key === "+"){
-		const worldX = (document.querySelector("body").clientWidth/2 - panX) / zoom;
-  	const worldY = (document.querySelector("body").clientHeight/2 - panY) / zoom;
-		zoom*=1.1;
-		panX = document.querySelector("body").clientWidth/2 - worldX * zoom;
-  	panY = document.querySelector("body").clientHeight/2 - worldY * zoom;
-	
-	}
-	if(e.key === "-"){
-		const worldX = (document.querySelector("body").clientWidth/2 - panX) / zoom;
-  	const worldY = (document.querySelector("body").clientHeight/2 - panY) / zoom;
-		zoom/=1.1;
-		panX = document.querySelector("body").clientWidth/2 - worldX * zoom;
-  	panY = document.querySelector("body").clientHeight/2 - worldY * zoom;
-	
-	}
-}
+function normAngle(a) { return ((a % TWO_PI) + TWO_PI) % TWO_PI; }
+function angleDiff(from, to) { return Math.atan2(Math.sin(to - from), Math.cos(to - from)); }
+function capitalize(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
+function prettyName(key) { return capitalize(key.replace(/_/g, " ")); }
+function sumValues(obj) { let s = 0; for (const k in obj) s += obj[k]; return s; }
 
 function lightenColor(hex, percent) {
   let num = parseInt(hex.replace('#', ''), 16),
@@ -204,107 +62,352 @@ function lightenColor(hex, percent) {
       B = (num & 0x0000FF) + amt;
   return "#" + (
     0x1000000 +
-    (R < 255 ? R<1?0:R : 255)*0x10000 +
-    (G < 255 ? G<1?0:G : 255)*0x100 +
-    (B < 255 ? B<1?0:B : 255)
+    (R < 255 ? R < 1 ? 0 : R : 255) * 0x10000 +
+    (G < 255 ? G < 1 ? 0 : G : 255) * 0x100 +
+    (B < 255 ? B < 1 ? 0 : B : 255)
   ).toString(16).slice(1);
 }
 
-function capitalize(text){
-	return text.charAt(0).toUpperCase()+text.slice(1)
+// Non-blocking messages (replaces alert())
+function notify(message) {
+  const box = document.getElementById("notifications");
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  toast.textContent = message;
+  box.appendChild(toast);
+  setTimeout(() => toast.remove(), 3000);
 }
 
+// Building images: loaded once, cached, with a fallback when the PNG is missing
+const imageCache = {};
+function getBuildingImage(name) {
+  let entry = imageCache[name];
+  if (!entry) {
+    const img = new Image();
+    entry = { img, ok: false };
+    img.onload = () => { entry.ok = true; };
+    img.onerror = () => { entry.ok = false; };
+    img.src = `${name}.png`;
+    imageCache[name] = entry;
+  }
+  return entry.ok ? entry.img : null;
+}
+
+// =====================================================================
+//  GAME DATA
+// =====================================================================
+const list_resources = ['iron', 'copper', 'food', 'water', 'silicon', 'gold', 'crystal', 'structium',
+                        'energy', 'science', 'electronic_circuits'];
+const resources_colors = {
+  iron: "#99aaad",
+  copper: "#f2a049",
+  food: "#07ab2a",
+  water: "#0048ff",
+  silicon: "#cccccc",
+  gold: "#ffd700",
+  crystal: "#00ffff",
+  structium: "#cc6600",
+  lava: "#f5544c",
+  spice: "#d6b66b",
+  uranium: "#99c491",
+  neurocells: "#ff8aff",
+  energy: "#ffee58",
+  science: "#b388ff",
+  electronic_circuits: "#26a69a"
+};
+
+const buildingFallbackColors = {
+  base: "#4a90d9", hab: "#8e7cc3", farm: "#6aa84f",
+  lab: "#e06666", mine: "#b45f06", solar_panels: "#f1c232"
+};
+
+const planetTypes = ['desert', 'jungle', 'lava', 'ice', 'rocky'];
+const planetColors = {
+  desert: '#d2b48c',
+  jungle: '#228b22',
+  lava: '#ff4500',
+  ice: '#add8e6',
+  rocky: '#888888'
+};
+const resourceBias = {
+  desert: ['iron', 'iron', 'silicon', 'silicon', 'silicon', 'gold', 'gold', 'food', 'structium', 'structium', 'spice'],
+  jungle: ['food', 'food', 'food', 'food', 'water', 'water', 'water', 'structium', 'neurocells'],
+  lava: ['iron', 'iron', 'iron', 'copper', 'gold', 'structium', 'structium', 'lava'],
+  ice: ['water', 'water', 'water', 'water', 'crystal', 'crystal', 'silicon', 'structium'],
+  rocky: ['iron', 'iron', 'copper', 'copper', 'silicon', 'silicon', 'water', 'structium', 'structium', 'uranium']
+};
+
+// =====================================================================
+//  GLOBAL STATE
+// =====================================================================
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+const uiPanel = document.getElementById("uiPanel");
+
+let zoom = 1, panX = 0, panY = 0;
+let isDragging = false, dragMoved = false, dragDist = 0;
+let lastMouseX = 0, lastMouseY = 0;
+
+let planets = [];
+let spaceships = [];
+let selectedBase = null;
+let selectedBuilding = null;
+let selectedSpaceship = null;
+let lastUIState = { type: null, ref: null };
+
+function resizeCanvas() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resizeCanvas();
+window.addEventListener("resize", resizeCanvas);
+
+function clearSelection() {
+  planets.forEach(p => { p.selectedColonist = null; });
+  selectedBase = null;
+  selectedBuilding = null;
+  selectedSpaceship = null;
+}
+
+function getPlanetOf(building) {
+  return planets.find(p => p.buildings.includes(building));
+}
+
+// Detach a colonist from whatever it was doing (resource or factory)
+function releaseColonist(c) {
+  if (c.targetResource) {
+    c.targetResource.list_miners = c.targetResource.list_miners.filter(m => m !== c);
+    c.targetResource = null;
+  }
+  if (c.assignedFactory) {
+    c.assignedFactory.removeWorker();
+    c.assignedFactory = null;
+  }
+}
+
+// =====================================================================
+//  CAMERA & INPUT
+// =====================================================================
+function zoomAt(sx, sy, factor) {
+  const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
+  const wx = (sx - panX) / zoom;
+  const wy = (sy - panY) / zoom;
+  zoom = newZoom;
+  panX = sx - wx * zoom;
+  panY = sy - wy * zoom;
+}
+
+function centerOn(x, y) {
+  panX = canvas.width / 2 - x * zoom;
+  panY = canvas.height / 2 - y * zoom;
+}
+
+const screenToWorld = (sx, sy) => ({ x: (sx - panX) / zoom, y: (sy - panY) / zoom });
+
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.1 : 1 / 1.1);
+}, { passive: false });
+
+canvas.addEventListener("mousedown", (e) => {
+  if (e.button === 2) return;
+  isDragging = true;
+  dragMoved = false;
+  dragDist = 0;
+  lastMouseX = e.clientX;
+  lastMouseY = e.clientY;
+});
+canvas.addEventListener("mousemove", (e) => {
+  if (!isDragging) return;
+  const dx = e.clientX - lastMouseX;
+  const dy = e.clientY - lastMouseY;
+  dragDist += Math.abs(dx) + Math.abs(dy);
+  if (dragDist > 5) dragMoved = true;
+  panX += dx;
+  panY += dy;
+  lastMouseX = e.clientX;
+  lastMouseY = e.clientY;
+});
+canvas.addEventListener("mouseup", () => { isDragging = false; });
+canvas.addEventListener("mouseleave", () => { isDragging = false; });
+
+canvas.addEventListener("click", (e) => {
+  if (dragMoved) { dragMoved = false; return; }   // a drag is not a click
+  const { x, y } = screenToWorld(e.clientX, e.clientY);
+  for (const spaceship of spaceships) {
+    if (spaceship.checkSelected(x, y)) return;
+  }
+  for (const planet of planets) {
+    if (planet.handleClick(x, y)) return;
+  }
+});
+
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const { x, y } = screenToWorld(e.clientX, e.clientY);
+  if (selectedSpaceship) {
+    selectedSpaceship.handleSpaceshipClick(x, y);
+    return;
+  }
+  for (const planet of planets) {
+    if (planet.handleRightClick(x, y)) return;
+  }
+});
+
+function getSelectionWorldPos() {
+  if (selectedSpaceship) return { x: selectedSpaceship.x, y: selectedSpaceship.y };
+  for (const p of planets) {
+    if (p.selectedColonist) return p.getSurfacePosition(p.selectedColonist.currentAngle);
+  }
+  const b = selectedBase || selectedBuilding;
+  if (b) {
+    const p = getPlanetOf(b);
+    if (p) return p.getSurfacePosition(b.angle);
+  }
+  return null;
+}
+
+function selectNextIdleColonist() {
+  const current = planets.find(p => p.selectedColonist)?.selectedColonist ?? null;
+  for (const p of planets) {
+    const c = p.colonists.find(col => col.state === "idle" && col !== current);
+    if (c) {
+      clearSelection();
+      p.selectedColonist = c;
+      return;
+    }
+  }
+  notify("No idle colonist found");
+}
+
+document.addEventListener("keydown", (e) => {
+  // Don't trigger game shortcuts while typing in the UI panel
+  const tag = e.target.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+
+  switch (e.key) {
+    case "Escape":
+      clearSelection();
+      break;
+    case "c": {
+      const pos = getSelectionWorldPos();
+      if (pos) centerOn(pos.x, pos.y);
+      break;
+    }
+    case "i":
+      selectNextIdleColonist();
+      break;
+    case "s": {
+      const ship = spaceships.find(s => !s.moving);
+      if (ship) { clearSelection(); selectedSpaceship = ship; }
+      break;
+    }
+    case "+":
+    case "=":
+      zoomAt(canvas.width / 2, canvas.height / 2, 1.1);
+      break;
+    case "-":
+      zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.1);
+      break;
+  }
+});
+
+// =====================================================================
+//  SPACESHIP
+// =====================================================================
 class Spaceship {
-  constructor(x, y, speed=20, capacity=100, colonist_capacity=2) {
+  constructor(x, y, speed = 20, capacity = 100, colonist_capacity = 2) {
     this.x = x;
     this.y = y;
     this.targetX = x;
     this.targetY = y;
     this.moving = false;
-    this.speed = speed; // Speed of the spaceship
-	  this.max_capacity = capacity;
-    this.capacity = capacity; // Maximum capacity for resources
+    this.speed = speed;                       // units per frame at 60 fps
+    this.max_capacity = capacity;
+    this.capacity = capacity;                 // REMAINING cargo space
     this.colonist_capacity = colonist_capacity;
-    this.resources = {}; // Resources carried by the spaceship
-    this.colonists = []; // Colonists on board
-    this.landed = false; // Whether the spaceship is landed on a planet
-    this.landedPlanet = null; // The planet the spaceship is landed on
-    this.angle = null;
-		this.rot_angle = 0;
+    this.resources = {};
+    this.colonists = [];
+    this.landed = false;
+    this.landedPlanet = null;
+    this.angle = null;                        // landing angle on the planet
+    this.heading = -Math.PI / 2;              // direction the nose points to
   }
 
-  move() {
-    if (this.moving) {
-      const dx = this.targetX - this.x;
-      const dy = this.targetY - this.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
+  update(dt) {
+    if (!this.moving) return;
+    const dx = this.targetX - this.x;
+    const dy = this.targetY - this.y;
+    const dist = Math.hypot(dx, dy);
+    const step = this.speed * dt * FRAME;
 
-      if (dist > this.speed) {
-        this.x += (dx / dist) * this.speed;
-        this.y += (dy / dist) * this.speed;
-				this.rot_angle = Math.atan2(dy, dx);
-      } else {
-        this.x = this.targetX;
-        this.y = this.targetY;
-        this.moving = false;
-				if(this.landedPlanet){
-					this.landed=true;
-					this.landedPlanet.spaceships.push(this);
-					this.rot_angle = this.angle+Math.PI/2;
-					if(!this.landedPlanet.buildings.find(b => b.type === "base")){
-						for(let c of this.landedPlanet.colonists){
-							if(!c.base){
-								c.base=this;
-								if(c.state=="idle" && c.carrying){
-									c.state="to_base";
-									c.moving=true;
-								}
-							}
-						}
-					}
-				}
+    if (dist > step) {
+      this.x += (dx / dist) * step;
+      this.y += (dy / dist) * step;
+      this.heading = Math.atan2(dy, dx);
+    } else {
+      this.x = this.targetX;
+      this.y = this.targetY;
+      this.moving = false;
+      if (this.landedPlanet) this.onLanded();
+    }
+  }
+
+  onLanded() {
+    const planet = this.landedPlanet;
+    this.landed = true;
+    planet.spaceships.push(this);
+    this.heading = this.angle;
+    // Colonists without a base use this ship as their base
+    if (!planet.getBase()) {
+      for (const c of planet.colonists) {
+        if (!c.base) {
+          c.base = this;
+          if (c.state === "idle" && Object.keys(c.carrying).length > 0) {
+            c.state = "to_base";
+            c.targetAngle = this.angle;
+            c.moving = true;
+          }
+        }
       }
     }
   }
 
-  checkSelected(x, y){
-     if(Math.sqrt((this.x -x)**2 + (this.y -y)**2)<50){
-	     selectedSpaceship = this;
-	     if(this.landed && this.landedPlanet.selectedColonist){
-		     this.embarkColonist(this.landedPlanet.selectedColonist)
-	     }
-	     return true;
-     }
-     return false;
+  checkSelected(x, y) {
+    if (Math.hypot(this.x - x, this.y - y) >= 50) return false;
+    const colonist = this.landed ? this.landedPlanet.selectedColonist : null;
+    clearSelection();
+    selectedSpaceship = this;
+    if (colonist) this.embarkColonist(colonist);
+    return true;
   }
 
-  handleSpaceshipClick(x, y){
-		for(let p of planets){
-		//check if we clicked inside a planet
-		    const dx = x - p.center.x;
-		    const dy = y - p.center.y;
-		    const clickDist = Math.sqrt(dx * dx + dy * dy);
-		    const angle = Math.atan2(dy, dx)%(Math.PI*2);
-		    const surfaceR = p.planetRadius(angle);
-		    if ((clickDist) < (surfaceR + 500)) {
-			    this.landOnPlanet(p, angle);
-			    selectedSpaceship = null;
-			    return true
-			}
-		}
-		//else move in space
-		this.targetX = x;
-		this.targetY = y;
-		this.moving = true;
-		if(this.landed){
-			this.takeOff();
-		}
-		selectedSpaceship = null;
+  handleSpaceshipClick(x, y) {
+    // Clicked near a planet: land on it
+    for (const p of planets) {
+      const dx = x - p.center.x;
+      const dy = y - p.center.y;
+      const angle = normAngle(Math.atan2(dy, dx));
+      if (Math.hypot(dx, dy) < p.planetRadius(angle) + 500) {
+        if (this.landed) this.takeOff();
+        this.landOnPlanet(p, angle);
+        selectedSpaceship = null;
+        return true;
+      }
+    }
+    // Otherwise: fly to that point in space
+    if (this.landed) this.takeOff();
+    this.landedPlanet = null;                 // cancel a landing in progress
+    this.angle = null;
+    this.targetX = x;
+    this.targetY = y;
+    this.moving = true;
+    selectedSpaceship = null;
+    return true;
   }
 
   landOnPlanet(planet, angle) {
-    var pos = planet.getSurfacePosition(angle)
-    //this.landed = true;
+    const pos = planet.getSurfacePosition(angle);
     this.landedPlanet = planet;
     this.targetX = pos.x;
     this.targetY = pos.y;
@@ -313,70 +416,70 @@ class Spaceship {
   }
 
   takeOff() {
-    this.landedPlanet.spaceships = this.landedPlanet.spaceships.filter(x=>x!=this);
-		this.landedPlanet.colonists.forEach(c=>{
-			if(c.base==this){
-				c.base=null;
-			}
-		});
+    this.landedPlanet.spaceships = this.landedPlanet.spaceships.filter(s => s !== this);
+    this.landedPlanet.colonists.forEach(c => {
+      if (c.base === this) c.base = null;
+    });
     this.landed = false;
     this.landedPlanet = null;
     this.angle = null;
   }
 
   embarkColonist(colonist) {
-    if (this.colonists.length < this.capacity) {
-      this.colonists.push(colonist);
-      this.landedPlanet.colonists = this.landedPlanet.colonists.filter(c => c !== colonist);
+    if (!this.landed) return false;
+    if (this.colonists.length >= this.colonist_capacity) {
+      notify("Spaceship colonist capacity reached");
+      return false;
     }
+    const planet = this.landedPlanet;
+    releaseColonist(colonist);
+    colonist.state = "idle";
+    colonist.moving = false;
+    this.colonists.push(colonist);
+    planet.colonists = planet.colonists.filter(c => c !== colonist);
+    if (planet.selectedColonist === colonist) planet.selectedColonist = null;
+    return true;
   }
 
   disembarkColonist(colonist, planet) {
     const index = this.colonists.indexOf(colonist);
-    if (index !== -1) {
-      this.colonists.splice(index, 1);
-      planet.colonists.push(colonist);
-      colonist.currentAngle = this.angle +0.05;
-      colonist.angle = this.angle +0.05;
-      colonist.base = planet.buildings.find(b => b.type === "base");
-      if(! colonist.base){
-	      colonist.base = this;
-      }
+    if (index === -1) return;
+    this.colonists.splice(index, 1);
+    planet.colonists.push(colonist);
+    colonist.currentAngle = normAngle(this.angle + 0.05);
+    colonist.angle = colonist.currentAngle;
+    colonist.targetAngle = colonist.currentAngle;
+    colonist.state = "idle";
+    colonist.moving = false;
+    colonist.base = planet.getBase() || this;
+  }
+
+  disembarkAll() {
+    if (!this.landed) return;
+    for (const c of [...this.colonists]) {    // copy: the array is modified while iterating
+      this.disembarkColonist(c, this.landedPlanet);
     }
   }
 
-	disembarkAll(){
-		if(this.landed){
-			for (let c of this.colonists){
-				this.disembarkColonist(c, this.landedPlanet);
-			}
-		}
-	}
-	
-
+  // Loads what fits and returns what did NOT fit
   embarkResources(resources) {
-    for (let type in resources) {
-      var addedResources = Math.min( resources[type], this.capacity);
-      this.resources[type] = (this.resources[type] || 0) + addedResources;
-      this.capacity -= addedResources;
-    }
-  }
-
-  disembarkResources(resources, planet) {
-    for (let type in resources) {
-      if (this.resources[type] >= resources[type]) {
-        this.resources[type] -= resources[type];
-        planet.buildings.find(b => b.type === "base").resources[type] = (planet.buildings.find(b => b.type === "base").resources[type] || 0) + resources[type];
+    const leftover = {};
+    for (const type in resources) {
+      const amount = resources[type];
+      const accepted = Math.min(amount, this.capacity);
+      if (accepted > 0) {
+        this.resources[type] = (this.resources[type] || 0) + accepted;
+        this.capacity -= accepted;
       }
+      if (amount - accepted > EPS) leftover[type] = amount - accepted;
     }
+    return leftover;
   }
 
   draw() {
-    if(this.moving){
-			this.move();
-    }
     ctx.save();
     ctx.translate(this.x, this.y);
+    ctx.rotate(this.heading + Math.PI / 2);   // rotate BEFORE drawing
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
     ctx.moveTo(0, -30);
@@ -384,91 +487,74 @@ class Spaceship {
     ctx.lineTo(-30, 30);
     ctx.closePath();
     ctx.fill();
-		ctx.rotate(this.rot_angle);
+    if (this === selectedSpaceship) {
+      ctx.strokeStyle = "#00ffff";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
     ctx.restore();
   }
 }
 
-
+// =====================================================================
+//  FACTORIES
+// =====================================================================
 class Factory {
   constructor(type, inputResources, outputResources, requiredResources, base) {
     this.type = type;
-    this.inputResources = inputResources;
+    this.inputResources = inputResources;     // per worker, per frame at 60 fps
     this.outputResources = outputResources;
-    this.requiredResources = requiredResources;//for the construction
+    this.requiredResources = requiredResources; // construction cost
     this.base = base;
     this.workers = 0;
   }
 
-  addWorker() {
-    this.workers += 1;
-  }
+  addWorker() { this.workers += 1; }
+  removeWorker() { this.workers = Math.max(0, this.workers - 1); }
 
-  removeWorker() {
-    this.workers = Math.max(0, this.workers - 1);
-  }
-
-
-  process(baseResources) {
-    let canProcess = true;
-    for (let resource in this.inputResources) {
-      if ((baseResources[resource] || 0) < this.inputResources[resource] * this.workers) {
-        canProcess = false;
-        break;
-      }
+  process(baseResources, dt) {
+    if (this.workers === 0) return;
+    const k = this.workers * dt * FRAME;
+    for (const resource in this.inputResources) {
+      if ((baseResources[resource] || 0) < this.inputResources[resource] * k) return;
     }
-
-    if (canProcess) {
-      for (let resource in this.inputResources) {
-        baseResources[resource] = (baseResources[resource] || 0) - this.inputResources[resource] * this.workers;
-      }
-      for (let resource in this.outputResources) {
-        baseResources[resource] = (baseResources[resource] || 0) + this.outputResources[resource] * this.workers;
-      }
+    for (const resource in this.inputResources) {
+      baseResources[resource] -= this.inputResources[resource] * k;
+    }
+    for (const resource in this.outputResources) {
+      baseResources[resource] = (baseResources[resource] || 0) + this.outputResources[resource] * k;
     }
   }
 }
 
 class Farm extends Factory {
-  constructor(base) {
-    super('farm', { water: 0.02 }, { food: 0.01 }, {structium : 50}, base);
-  }
+  constructor(base) { super('farm', { water: 0.02 }, { food: 0.01 }, { structium: 50 }, base); }
 }
 class Lab extends Factory {
-  constructor(base) {
-    super('lab', { }, { science: 0.01 }, {structium : 50}, base);
-  }
+  constructor(base) { super('lab', {}, { science: 0.01 }, { structium: 50 }, base); }
 }
 class Solar_panels extends Factory {
-  constructor(base) {
-    super('solar_panels', { }, { energy: 0.01 }, {copper: 50}, base);
-  }
+  constructor(base) { super('solar_panels', {}, { energy: 0.01 }, { copper: 50 }, base); }
 }
 class Mine extends Factory {
-  constructor(base) {
-    super('mine', {energy: 0.04}, { copper: 0.01, iron: 0.01, gold: 0.01}, {structium : 100, iron: 50}, base);
-  }
+  constructor(base) { super('mine', { energy: 0.04 }, { copper: 0.01, iron: 0.01, gold: 0.01 }, { structium: 100, iron: 50 }, base); }
 }
 class Structium_mine extends Factory {
-  constructor(base) {
-    super('structium_mine', {energy: 0.01}, { structium: 0.01}, {structium : 100, iron: 100}, base);
-  }
+  constructor(base) { super('structium_mine', { energy: 0.01 }, { structium: 0.01 }, { structium: 100, iron: 100 }, base); }
 }
-
-class Silicone_mine extends Factory {
-  constructor(base) {
-    super('silicone_mine', {energy: 0.1}, { silicone: 0.01}, {structium : 100, iron: 200}, base);
-  }
+class Silicon_mine extends Factory {
+  constructor(base) { super('silicon_mine', { energy: 0.1 }, { silicon: 0.01 }, { structium: 100, iron: 200 }, base); }
 }
-
 class Electronics_factory extends Factory {
-  constructor(base) {
-    super('electronics_factory', {gold: 0.01, silicon: 0.01}, {electronic_circuits: 0.01 }, {structium : 100, iron: 100}, base);
-  }
+  constructor(base) { super('electronics_factory', { gold: 0.01, silicon: 0.01 }, { electronic_circuits: 0.01 }, { structium: 100, iron: 100 }, base); }
 }
 
+// Unlocked factories: key -> class (no more string-to-class conversion)
+const unlockedFactories = { farm: Farm, lab: Lab, mine: Mine, solar_panels: Solar_panels };
 
-// ===== ⭐ MODULAR: Planet Class =====
+// =====================================================================
+//  PLANET
+// =====================================================================
 class Planet {
   constructor(x, y, baseRadius = 120, amplitude = 20) {
     this.type = planetTypes[Math.floor(Math.random() * planetTypes.length)];
@@ -476,55 +562,55 @@ class Planet {
     this.center = { x, y };
     this.baseRadius = baseRadius;
     this.amplitude = amplitude;
-    this.offset1 = Math.random() * Math.PI * 2;
-    this.offset2 = Math.random() * Math.PI * 2;
+    this.offset1 = Math.random() * TWO_PI;
+    this.offset2 = Math.random() * TWO_PI;
     this.colonists = [];
     this.resources = [];
     this.buildings = [];
     this.selectedColonist = null;
-    this.spaceships = []; // Reference to the spaceship if landed
+    this.spaceships = [];
 
-    this.mountainPeaks = [
-      Math.random() * Math.PI * 2,
-      Math.random() * Math.PI * 2,
-      Math.random() * Math.PI * 2,
-    ];
+    // Integer frequencies => the terrain is periodic, no visible seam at angle 0 / 2PI
+    this.freq1 = Math.max(1, Math.round(baseRadius / 100));
+    this.freq2 = Math.max(1, Math.round(3 * baseRadius / 500));
+    this.freq3 = Math.max(1, Math.round(7 * baseRadius / 500));
+    this.freq4 = Math.max(1, Math.round(13 * baseRadius / 500));
 
+    this.mountainPeaks = [Math.random() * TWO_PI, Math.random() * TWO_PI, Math.random() * TWO_PI];
     this.mountainHeights = [
       this.baseRadius * 0.2 * Math.random(),
       this.baseRadius * 0.2 * Math.random(),
       this.baseRadius * 0.2 * Math.random(),
     ];
 
-    let numResources = Math.floor(this.baseRadius / 100) + 2 + Math.random() * 5;
+    this.outline = null;                      // cached Path2D (built on first draw)
+    this.boundingRadius = this.baseRadius * 1.6 + this.amplitude * 2 + 550; // for culling
+
+    const numResources = Math.floor(this.baseRadius / 100) + 2 + Math.random() * 5;
     for (let i = 0; i < numResources; i++) {
-      let biasedList = resourceBias[this.type];
-      let type = biasedList[Math.floor(Math.random() * biasedList.length)];
-      let angle = Math.random() * Math.PI * 2;
-      let stock = 200 + Math.floor(Math.random() * 300); // More stock
+      const biasedList = resourceBias[this.type];
+      const type = biasedList[Math.floor(Math.random() * biasedList.length)];
+      const angle = Math.random() * TWO_PI;
+      const stock = 200 + Math.floor(Math.random() * 300);
       this.spawnResource(type, angle, stock);
     }
   }
 
+  getBase() { return this.buildings.find(b => b.type === "base"); }
+
   spawnBase(angle) {
     this.buildings.push({
       type: "base",
-      number_buldings: 1,
+      number_buildings: 1,
       hp: 5000,
       angle: angle,
-      spawn_angle: angle - 100/this.baseRadius,
+      spawn_angle: angle - 100 / this.baseRadius,
       resources: {},
-      onClick: () => {}
     });
   }
 
   spawnResource(type, angle, stock) {
-    this.resources.push({
-      type,
-      angle,
-      stock,
-      list_miners:[]
-    });
+    this.resources.push({ type, angle, stock, list_miners: [] });
   }
 
   createColonist(angle) {
@@ -534,181 +620,130 @@ class Planet {
       targetAngle: angle,
       moving: false,
       carrying: {},
-      capacity: 20,
+      capacity: COLONIST_CAPACITY,            // REMAINING carrying space
       moveSpeed: 0.01,
       hp: 100,
       attack: 1,
-      miningSpeed: { "iron": 2 },
+      miningSpeed: { iron: 2 },
       state: "idle",
       targetResource: null,
-      base: this.buildings.find(b => b.type === "base"),
+      assignedFactory: null,
+      base: this.getBase() || null,
     };
   }
 
   planetRadius(angle) {
+    angle = normAngle(angle);
     let r = this.baseRadius;
-    angle = angle%(Math.PI*2);
-    // Sum of sinusoidal functions
     r += this.amplitude * (
-      0.7 * Math.sin(this.baseRadius/100 * angle + this.offset1) +
-      0.5 * Math.sin(3 * this.baseRadius/500 * angle + this.offset1) +
-      0.3 * Math.sin(7 * this.baseRadius/500* angle + this.offset2) +
-      0.2 * Math.sin(13 * this.baseRadius/500 * angle + this.offset1 * 0.5) +
-      0.1 * Math.sin(13 * this.baseRadius/500 * angle + this.offset2 * 0.5)
+      0.7 * Math.sin(this.freq1 * angle + this.offset1) +
+      0.5 * Math.sin(this.freq2 * angle + this.offset1) +
+      0.3 * Math.sin(this.freq3 * angle + this.offset2) +
+      0.2 * Math.sin(this.freq4 * angle + this.offset1 * 0.5) +
+      0.1 * Math.sin(this.freq4 * angle + this.offset2 * 0.5)
     );
 
-    // Mountain-like features using a smooth ridge pattern
     for (let i = 0; i < 3; i++) {
-      let peakAngle = this.mountainPeaks[i];
-      let dist = Math.abs(Math.atan2(Math.sin(angle - peakAngle), Math.cos(angle - peakAngle)));
-      let step = 1 - Math.min(1, dist / 0.3); // smoother than a hard step
-      r += this.mountainHeights[i] * step ** 3; // cubic to smooth peak
+      const dist = Math.abs(angleDiff(this.mountainPeaks[i], angle));
+      const step = 1 - Math.min(1, dist / 0.3);
+      r += this.mountainHeights[i] * step ** 3;
     }
-
     return r;
   }
 
   getSurfacePosition(angle) {
-    const r = this.planetRadius(angle%(Math.PI*2));
+    const a = normAngle(angle);
+    const r = this.planetRadius(a);
     return {
-      x: this.center.x + r * Math.cos(angle),
-      y: this.center.y + r * Math.sin(angle),
-      angle: angle%(Math.PI*2),
+      x: this.center.x + r * Math.cos(a),
+      y: this.center.y + r * Math.sin(a),
+      angle: a,
       radius: r,
     };
   }
 
-  drawImageAt(angle, size, drawFn) {
-    const pos = this.getSurfacePosition(angle);
-    const pos2 = this.getSurfacePosition(angle+0.01);
-    ctx.save();
-    ctx.translate(pos.x, pos.y);
-    const rot_angle = Math.atan2(pos2.y - pos.y, pos2.x -pos.x)
-    ctx.rotate(rot_angle);
-    drawFn();
-    ctx.restore();
+  isVisible(view) {
+    const R = this.boundingRadius;
+    return this.center.x + R > view.left && this.center.x - R < view.right &&
+           this.center.y + R > view.top && this.center.y - R < view.bottom;
   }
 
-  draw() {
-    ctx.save();
-    ctx.translate(this.center.x, this.center.y);
-    ctx.beginPath();
-    const steps = 360;
-    for (let i = 0; i <= steps; i++) {
-      let angle = (i / steps) * Math.PI * 2;
-      let r = this.planetRadius(angle);
-      let x = r * Math.cos(angle);
-      let y = r * Math.sin(angle);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+  // ---------------- SIMULATION ----------------
+  update(dt) {
+    for (const c of this.colonists) this.updateColonist(c, dt);
+  }
+
+  sendToBase(c) {
+    if (!c.base || c.base.angle == null || (c.base instanceof Spaceship && c.base.capacity <= 0)) {
+      c.state = "idle";
+      c.targetAngle = normAngle(c.angle + 0.1);
+      c.moving = true;
+      return;
     }
-    ctx.closePath();
-    ctx.fillStyle = this.color;
-    ctx.fill();
-    ctx.strokeStyle = lightenColor(this.color, 20);
-    ctx.lineWidth = 2 / zoom;
-    ctx.stroke();
-    ctx.restore();
-
-    this.buildings.forEach(b => this.drawObject(b, "building"));
-    this.resources.forEach(r => this.drawObject(r, "resource"));
-    this.colonists.forEach(c => {
-      this.updateColonist(c);
-      this.drawObject(c, "colonist");
-    });
-
+    c.state = "to_base";
+    c.targetAngle = normAngle(c.base.angle);
+    c.moving = true;
   }
 
-  drawObject(obj, type) {
-    this.drawImageAt(obj.currentAngle ?? obj.angle, 20, () => {
-      if (type === "colonist") {
-        ctx.fillStyle = obj.color ?? "#e9c46a";
-        ctx.beginPath();
-        ctx.arc(0, 0, 10, 0, Math.PI * 2);
-        ctx.fill();
-        if (obj === this.selectedColonist) {
-          ctx.strokeStyle = "#fff";
-          ctx.lineWidth = 2;
-          ctx.stroke();
-        }
-      } else if (type === "resource") {
-        ctx.fillStyle = resources_colors[obj.type]
-        ctx.beginPath();
-        ctx.rect(-8, -8, 16, 16);
-        ctx.fill();
-      } else if (type === "building") {
-        var img1 = new Image();
-        img1.src=`${obj.type}.png`
-        ctx.drawImage(img1, -50, -450, 100, 500)
-      }
-    });
+  depleteResource(res) {
+    const index = this.resources.indexOf(res);
+    if (index !== -1) this.resources.splice(index, 1);
+    for (const m of [...res.list_miners]) {
+      m.targetResource = null;
+      if (Object.keys(m.carrying).length > 0) this.sendToBase(m);
+      else m.state = "idle";
+    }
+    res.list_miners = [];
   }
 
-  updateColonist(c) {
+  updateColonist(c, dt) {
+    const k = dt * FRAME;
+
+    // Movement along the surface
     if (c.moving) {
-      let diff = (c.targetAngle - c.currentAngle) % (Math.PI * 2);
-      if (diff > Math.PI) {
-        diff = 2 * Math.PI - diff;
-      }
-      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-      if (Math.abs(diff) > c.moveSpeed / this.baseRadius * 100) {
-        c.currentAngle += Math.sign(diff) * c.moveSpeed / this.baseRadius * 100;
-        c.angle = c.currentAngle % (Math.PI * 2);
+      const diff = angleDiff(c.currentAngle, c.targetAngle);
+      const step = c.moveSpeed / this.baseRadius * 100 * k;
+      if (Math.abs(diff) > step) {
+        c.currentAngle = normAngle(c.currentAngle + Math.sign(diff) * step);
       } else {
-        c.currentAngle = c.targetAngle % (Math.PI * 2);
-        c.angle = c.currentAngle % (Math.PI * 2);
+        c.currentAngle = normAngle(c.targetAngle);
         c.moving = false;
       }
+      c.angle = c.currentAngle;
       return;
     }
 
-    // Mining logic
     if (c.state === "mining" && c.targetResource) {
-      if (c.targetResource.stock > 0) {
-        let amount = Math.min(c.miningSpeed[c.targetResource.type] ?? 1, c.capacity, c.targetResource.stock);
+      const res = c.targetResource;
+      const amount = Math.min((c.miningSpeed[res.type] ?? 1) * k, c.capacity, res.stock);
+      if (amount > 0) {
         c.capacity -= amount;
-        c.targetResource.stock -= amount;
-        var old_amount = c.carrying[c.targetResource.type] ?? 0;
-        c.carrying[c.targetResource.type] = old_amount + amount;
-        if (c.capacity <= 0) {
-          if (!(c.base) || ((c.base instanceof Spaceship) && (c.base.capacity <= 0))) {
-            c.state = "idle";
-            c.targetAngle = c.angle + 0.1;
-            c.moving = true;
-          } else {
-            c.state = "to_base";
-            c.targetAngle = c.base.angle % (Math.PI * 2);
-            c.moving = true;
-          }
-        }
+        res.stock -= amount;
+        c.carrying[res.type] = (c.carrying[res.type] ?? 0) + amount;
       }
-      // REMOVE depleted resource
-      if (c.targetResource.stock <= 0) {
-        const index = this.resources.indexOf(c.targetResource);
-        c.targetResource.list_miners.forEach(c2 => {
-          c2.state = "idle";
-          c2.targetAngle = c2.base.angle % (Math.PI * 2);
-          c2.targetResource = null;
-        });
-        if (index !== -1) this.resources.splice(index, 1);
-        c.targetResource = null;
-        c.state = "to_base";
-        c.targetAngle = c.base.angle % (Math.PI * 2);
+      if (res.stock <= EPS) {
+        this.depleteResource(res);            // also sends this colonist back to base
+      } else if (c.capacity <= EPS) {
+        this.sendToBase(c);
       }
-    } else if (c.state === "to_base" && !c.moving) {
-      // drop off
+    } else if (c.state === "to_base") {
+      if (!c.base) { c.state = "idle"; return; }
+
+      let leftover = {};
       if (c.base instanceof Spaceship) {
-        c.base.embarkResources(c.carrying);
+        leftover = c.base.embarkResources(c.carrying);
       } else {
-        for (let resource_type in c.carrying) {
-          var base_resource_quantity = c.base.resources[resource_type] ?? 0;
-          c.base.resources[resource_type] = base_resource_quantity + c.carrying[resource_type];
+        for (const type in c.carrying) {
+          c.base.resources[type] = (c.base.resources[type] ?? 0) + c.carrying[type];
         }
       }
-      c.carrying = {};
-      c.capacity = 20;
-      if (c.targetResource) {
-        c.targetAngle = c.targetResource.angle % (Math.PI * 2);
+      c.carrying = leftover;
+      c.capacity = COLONIST_CAPACITY - sumValues(leftover);
+
+      if (Object.keys(leftover).length > 0) {  // spaceship is full
+        c.state = "idle";
+      } else if (c.targetResource) {
+        c.targetAngle = normAngle(c.targetResource.angle);
         c.state = "mining";
         c.moving = true;
       } else {
@@ -717,570 +752,520 @@ class Planet {
     }
   }
 
+  // ---------------- RENDERING ----------------
+  drawImageAt(angle, drawFn) {
+    const pos = this.getSurfacePosition(angle);
+    const pos2 = this.getSurfacePosition(angle + 0.01);
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+    ctx.rotate(Math.atan2(pos2.y - pos.y, pos2.x - pos.x));
+    drawFn();
+    ctx.restore();
+  }
+
+  buildOutline() {
+    const path = new Path2D();
+    const steps = 360;
+    for (let i = 0; i <= steps; i++) {
+      const angle = (i / steps) * TWO_PI;
+      const r = this.planetRadius(angle);
+      const x = r * Math.cos(angle);
+      const y = r * Math.sin(angle);
+      if (i === 0) path.moveTo(x, y); else path.lineTo(x, y);
+    }
+    path.closePath();
+    return path;
+  }
+
+  draw() {
+    if (!this.outline) this.outline = this.buildOutline();
+
+    ctx.save();
+    ctx.translate(this.center.x, this.center.y);
+    ctx.fillStyle = this.color;
+    ctx.fill(this.outline);
+    ctx.strokeStyle = lightenColor(this.color, 20);
+    ctx.lineWidth = 2 / zoom;
+    ctx.stroke(this.outline);
+    ctx.restore();
+
+    this.buildings.forEach(b => this.drawObject(b, "building"));
+    this.resources.forEach(r => this.drawObject(r, "resource"));
+    this.colonists.forEach(c => this.drawObject(c, "colonist"));
+  }
+
+  drawObject(obj, type) {
+    this.drawImageAt(obj.currentAngle ?? obj.angle, () => {
+      if (type === "colonist") {
+        ctx.fillStyle = obj.color ?? "#e9c46a";
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, TWO_PI);
+        ctx.fill();
+        if (obj === this.selectedColonist) {
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      } else if (type === "resource") {
+        ctx.fillStyle = resources_colors[obj.type] ?? "#ff00ff";
+        ctx.fillRect(-8, -8, 16, 16);
+      } else if (type === "building") {
+        const img = getBuildingImage(obj.type);
+        if (img) {
+          ctx.drawImage(img, -50, -450, 100, 500);
+        } else {
+          // Fallback when <type>.png does not exist
+          const h = obj.type === "base" ? 160 : 100;
+          ctx.fillStyle = buildingFallbackColors[obj.type] ?? "#999999";
+          ctx.fillRect(-40, -h, 80, h);
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(-40, -h, 80, h);
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "14px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(obj.type, 0, -h / 2);
+        }
+      }
+    });
+  }
+
+  // ---------------- INPUT ----------------
   handleRightClick(x, y) {
+    const c = this.selectedColonist;
+    if (!c) return false;
+
     const dx = x - this.center.x;
     const dy = y - this.center.y;
-    const clickDist = Math.sqrt(dx * dx + dy * dy);
-    const angle = Math.atan2(dy, dx)%(Math.PI*2);
-    const surfaceR = this.planetRadius(angle);
+    const angle = normAngle(Math.atan2(dy, dx));
+    if (Math.abs(Math.hypot(dx, dy) - this.planetRadius(angle)) >= 500) return false;
 
-    if (Math.abs(clickDist - surfaceR) < 500) {
-      const pos = this.getSurfacePosition(angle);
-
-      // Move colonist or assign task
-      if (this.selectedColonist) {
-        var any_close = false;
-        for (let r of this.resources) {
-          const rPos = this.getSurfacePosition(r.angle);
-          if (Math.hypot(rPos.x - x, rPos.y - y) < 50) {
-            any_close = true;
-            if(this.selectedColonist.targetResource){
-              let r2=this.selectedColonist.targetResource;
-              r2.list_miners = r2.list_miners.filter(x => x !== this.selectedColonist);
-            }
-            if (this.selectedColonist.assignedFactory) {
-              this.selectedColonist.assignedFactory.removeWorker();
-            }
-            this.selectedColonist.state = "mining";
-            this.selectedColonist.targetResource = r;
-            r.list_miners.push(this.selectedColonist);
-            this.selectedColonist.targetAngle = r.angle%(Math.PI*2);;
-            this.selectedColonist.moving = true;
-            this.selectedColonist = null;
-            return true;
-          }
-        }
-        for (let b of this.buildings) {
-          const bPos = this.getSurfacePosition(b.angle);
-          if (Math.hypot(bPos.x - x, bPos.y - y) < 50 && b.factory) {
-            any_close = true;
-            if (this.selectedColonist.assignedFactory) {
-              this.selectedColonist.assignedFactory.removeWorker();
-            }
-            this.selectedColonist.assignedFactory = b.factory;
-            b.factory.addWorker();
-            this.selectedColonist.state = "working";
-            this.selectedColonist.targetAngle = b.angle;
-            this.selectedColonist.moving = true;
-            this.selectedColonist = null;
-            return true;
-          }
-        }
-
-        if(this.selectedColonist.targetResource){
-            let r2=this.selectedColonist.targetResource;
-            r2.list_miners = r2.list_miners.filter(x => x !== this.selectedColonist);
-        }
-        if (this.selectedColonist.assignedFactory) {
-          this.selectedColonist.assignedFactory.removeWorker();
-        }
-        this.selectedColonist.state = "idle"
-        this.selectedColonist.targetResource = null;
-        this.selectedColonist.targetAngle = angle;
-        this.selectedColonist.moving = true;
+    // Right click on a resource: go mining
+    for (const r of this.resources) {
+      const rPos = this.getSurfacePosition(r.angle);
+      if (Math.hypot(rPos.x - x, rPos.y - y) < 50) {
+        releaseColonist(c);
+        c.state = "mining";
+        c.targetResource = r;
+        r.list_miners.push(c);
+        c.targetAngle = normAngle(r.angle);
+        c.moving = true;
         this.selectedColonist = null;
         return true;
       }
     }
-return false;
+    // Right click on a factory: go working
+    for (const b of this.buildings) {
+      const bPos = this.getSurfacePosition(b.angle);
+      if (b.factory && Math.hypot(bPos.x - x, bPos.y - y) < 50) {
+        releaseColonist(c);
+        c.assignedFactory = b.factory;
+        b.factory.addWorker();
+        c.state = "working";
+        c.targetAngle = normAngle(b.angle);
+        c.moving = true;
+        this.selectedColonist = null;
+        return true;
+      }
+    }
+    // Otherwise: just walk there
+    releaseColonist(c);
+    c.state = "idle";
+    c.targetAngle = angle;
+    c.moving = true;
+    this.selectedColonist = null;
+    return true;
   }
 
   handleClick(x, y) {
     const dx = x - this.center.x;
     const dy = y - this.center.y;
-    const clickDist = Math.sqrt(dx * dx + dy * dy);
-    const angle = Math.atan2(dy, dx)%(Math.PI*2);
-    const surfaceR = this.planetRadius(angle);
+    const angle = normAngle(Math.atan2(dy, dx));
+    if (Math.abs(Math.hypot(dx, dy) - this.planetRadius(angle)) >= 500) return false;
 
-    if (Math.abs(clickDist - surfaceR) < 500) {
-      const pos = this.getSurfacePosition(angle);
-	    // Click colonist
-	    for (let c of this.colonists) {
-	      const cPos = this.getSurfacePosition(c.currentAngle);
-	      if (Math.hypot(cPos.x - x, cPos.y - y) < 50) {
-	        this.selectedColonist = c;
-	        return true;
-	      }
-	    }
-
-	    // Click building
-	    for (let b of this.buildings) {
-	      const bPos = this.getSurfacePosition(b.angle);
-	      //TODO replace this with angular distance
-	      if (Math.hypot(bPos.x - x, bPos.y - y) < 50) {
-	        if(b.type == "base"){
-	          selectedBase = b;
-	        }
-	        this.selectedColonist = null;
-	        if (b.onClick) b.onClick();
-	        return true;
-	      }
-	    }
-
-	    return false;
-	  }
+    for (const c of this.colonists) {
+      const cPos = this.getSurfacePosition(c.currentAngle);
+      if (Math.hypot(cPos.x - x, cPos.y - y) < 50) {
+        clearSelection();
+        this.selectedColonist = c;
+        return true;
+      }
+    }
+    for (const b of this.buildings) {
+      const bPos = this.getSurfacePosition(b.angle);
+      if (Math.hypot(bPos.x - x, bPos.y - y) < 50) {
+        clearSelection();
+        if (b.type === "base") selectedBase = b;
+        else selectedBuilding = b;
+        return true;
+      }
+    }
+    return false;
   }
+}
+
+// =====================================================================
+//  BUILDING / SPAWNING ACTIONS
+// =====================================================================
+function placeBuilding(planet, base, props) {
+  base.number_buildings += 1;
+  planet.buildings.push({ angle: base.spawn_angle, hp: 1000, ...props });
+  base.spawn_angle += base.number_buildings * (-1) ** base.number_buildings * 100 / planet.baseRadius;
 }
 
 function buildHabitation() {
   if (!selectedBase) return;
-  const planet = planets.find(p => p.buildings.includes(selectedBase));
-
-  const structium = selectedBase.resources.structium || 0;
-
-  if (structium >=50) {
-    selectedBase.resources.structium -= 50;
-
-    selectedBase.number_buldings +=1
-
-    planet.buildings.push({
-      type: "hab",
-      angle: selectedBase.spawn_angle,
-      hp: 1000
-    });
-    selectedBase.spawn_angle = selectedBase.spawn_angle + selectedBase.number_buldings * (-1)**(selectedBase.number_buldings) *100/planet.baseRadius
-  } else {
-    alert("Not enough resources to build a habitation module!");
+  const planet = getPlanetOf(selectedBase);
+  if ((selectedBase.resources.structium || 0) < 50) {
+    notify("Not enough structium for a habitation module (50 needed)");
+    return;
   }
+  selectedBase.resources.structium -= 50;
+  placeBuilding(planet, selectedBase, { type: "hab" });
 }
 
-// List of unlocked factories
-var unlockedFactories = {"farm":Farm, "lab":Lab, "mine": Mine, "solar_panels":Solar_panels};
-
-// Function to build a factory
 function buildFactory(factoryClass) {
   if (!selectedBase) return;
-  const planet = planets.find(p => p.buildings.includes(selectedBase));
-
+  const planet = getPlanetOf(selectedBase);
   const factory = new factoryClass(selectedBase);
-  const requiredResources = factory.requiredResources;
+  const required = factory.requiredResources;
 
-  let canBuild = true;
-  for (let resource in requiredResources) {
-    if ((selectedBase.resources[resource] || 0) < requiredResources[resource]) {
-      canBuild = false;
-      alert(`Not enough ${resource} : ${selectedBase.resources[resource] || 0}/${requiredResources[resource]}`)
-      break;
-    }
+  const missing = Object.entries(required)
+    .filter(([res, needed]) => (selectedBase.resources[res] || 0) < needed)
+    .map(([res, needed]) => `${res} ${Math.floor(selectedBase.resources[res] || 0)}/${needed}`);
+  if (missing.length > 0) {
+    notify(`Not enough resources: ${missing.join(", ")}`);
+    return;
   }
 
-  if (canBuild) {
-    for (let resource in requiredResources) {
-      selectedBase.resources[resource] -= requiredResources[resource];
-    }
-
-    selectedBase.number_buldings +=1
-    planet.buildings.push({
-      type: factory.type,
-      angle: selectedBase.spawn_angle,
-      hp: 1000,
-      factory: factory
-    });
-    selectedBase.spawn_angle = selectedBase.spawn_angle + selectedBase.number_buldings * (-1)**(selectedBase.number_buldings) *100/planet.baseRadius
-  } else {
-    alert("Not enough resources to build this factory!");
-  }
+  for (const res in required) selectedBase.resources[res] -= required[res];
+  placeBuilding(planet, selectedBase, { type: factory.type, factory });
 }
-
-
-// ===== ⭐ MODULAR: Create Multiple Planets =====
-function generatePlanets(n = 5) {
-  const planets = [];
-  const maxTries = 500;
-
-  for (let i = 0; i < n; i++) {
-    let tries = 0;
-    while (tries < maxTries) {
-      let baseRadius = 500 + Math.random() * 2000;
-      let amplitude = 20 + Math.random() * 20;
-      let x = (Math.random()-0.5) * 200000;
-      let y = (Math.random()-0.5) * 68000;
-
-      const newPlanet = new Planet(x, y, baseRadius, amplitude);
-      let tooClose = planets.some(p => {
-        let dx = p.center.x - newPlanet.center.x;
-        let dy = p.center.y - newPlanet.center.y;
-        let dist = Math.sqrt(dx * dx + dy * dy);
-        return dist < 2 * (p.baseRadius + newPlanet.baseRadius);
-      });
-
-      if (!tooClose) {
-        planets.push(newPlanet);
-				//Add moons
-				if(Math.random()>0.6){
-					let tries2=0;
-					while (tries2 < maxTries) {
-						let moonBaseRadius = 100 + Math.random() * 350;
-			      let moonAmplitude = 20 + Math.random() * 20;
-						let moonAngle = 2*Math.PI*Math.random();
-						let moonDistance = (1.3+2*Math.random())*(moonBaseRadius+baseRadius);
-						let x = newPlanet.center.x + Math.cos(moonAngle)*moonDistance;
-						let y = newPlanet.center.y +  Math.sin(moonAngle)*moonDistance;
-			
-						const newMoon = new Planet(x, y, moonBaseRadius, moonAmplitude);
-						let tooClose2 = planets.some(p => {
-							let dx2 = p.center.x - newMoon.center.x;
-							let dy2 = p.center.y - newMoon.center.y;
-							let dist2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
-							return dist2 < 2 * (p.baseRadius + newMoon.baseRadius);
-						});
-			
-			      if (!tooClose2) {
-			        planets.push(newMoon);
-							break;
-						}
-						tries2++;
-					}
-				}
-        break;
-      }
-      tries++;
-    }
-  }
-  return planets;
-}
-
-planets = generatePlanets(15);
-planets[0].spawnBase(Math.random() * Math.PI * 2);
-var base_pos = planets[0].getSurfacePosition(planets[0].buildings[0].angle)
-planets[0].buildings[0].resources = {
-  food: 100,
-  water: 100
-}
-panX = document.querySelector("body").clientWidth/2 - base_pos.x * zoom;
-panY = document.querySelector("body").clientHeight/2 - base_pos.y * zoom
-
-
-const uiPanel = document.getElementById("uiPanel");
-let selectedBase = null;
-let selectedBuilding = null;
-let selectedSpaceship = null;
-
-
-var screenToWorld = (sx, sy) => ({
-  x: (sx - panX)/zoom,
-  y: (sy - panY)/zoom,
-});
-
-canvas.addEventListener("click", (e) => {
-  const { x, y } = screenToWorld(e.clientX, e.clientY);
-  for (let spaceship of spaceships) {
-    //actions to select a spaceship
-    if (spaceship.checkSelected(x, y)) return;
-  }
-  for (let planet of planets) {//actions to interact with objects on planets including spaceship landed
-    if (planet.handleClick(x, y)) return;
-  }
-
-
-});
-canvas.addEventListener("contextmenu", (e) => {
-	e.preventDefault();
-  const { x, y } = screenToWorld(e.clientX, e.clientY);
-
-  if (selectedSpaceship) {//actions when a spaceship is selected
-    if (selectedSpaceship.handleSpaceshipClick(x, y)) return;
-  }
-  for (let planet of planets) {//actions to interact with objects on planets including spaceship landed
-    if (planet.handleRightClick(x, y)) return;
-  }
-
-
-});
 
 function spawnSpecialist(type) {
-	console.log(type);
   if (!selectedBase) return;
-  
-  const planet = planets.find(p => p.buildings.includes(selectedBase));
+  const planet = getPlanetOf(selectedBase);
   const food = selectedBase.resources.food || 0;
   const water = selectedBase.resources.water || 0;
-  //5 colonists by habitation module + 10 by base
-  const habs = 5 * planet.buildings.filter(b => b.type === "hab").length + 10 * planet.buildings.filter(b => b.type === "base").length;
-  const colonists = planet.colonists.filter(c => c.base === selectedBase).length;
+  const housing = 5 * planet.buildings.filter(b => b.type === "hab").length +
+                  10 * planet.buildings.filter(b => b.type === "base").length;
+  const current = planet.colonists.filter(c => c.base === selectedBase).length;
 
-  if (food >= 10 && water >= 5 && colonists < habs) {
-    selectedBase.resources.food -= 10;
-    selectedBase.resources.water -= 5;
+  if (current >= housing) { notify("No housing space left: build a habitation module"); return; }
+  if (food < 10 || water < 5) { notify("Not enough food or water (10 food, 5 water)"); return; }
 
-    const colonist = planet.createColonist(selectedBase.spawn_angle);
-    if (type === "miner") {
-      colonist.miningSpeed = { iron: 2, copper: 2 };
-    } else if (type === "soldier") {
-      colonist.miningSpeed = {};
-      colonist.hp = 120;
-      colonist.attack = 100;
-      colonist.color = "#ff0000";
-    }
-    planet.colonists.push(colonist);
-  } else {
-    alert("Insufficient food, water, or housing space!");
+  selectedBase.resources.food -= 10;
+  selectedBase.resources.water -= 5;
+
+  const colonist = planet.createColonist(selectedBase.spawn_angle);
+  if (type === "miner") {
+    colonist.miningSpeed = { iron: 2, copper: 2 };
+  } else if (type === "soldier") {
+    colonist.miningSpeed = {};
+    colonist.hp = 120;
+    colonist.attack = 100;
+    colonist.color = "#ff0000";
   }
-
+  planet.colonists.push(colonist);
 }
 
+function transferResources(toSpaceship = false) {
+  const s = selectedSpaceship;
+  if (!s || !s.landed) return;
+  const base = s.landedPlanet.getBase();
+  if (!base) { notify("No base on this planet"); return; }
 
-
-// ===== Animation Loop =====
-function updateUIPanel() {
-  const currentColonist = planets.find(p => p.selectedColonist)?.selectedColonist;
-
-  if (currentColonist && lastUIState.ref !== currentColonist) {
-    // Switch to colonist UI
-    lastUIState = { type: "colonist", ref: currentColonist };
-    selectedBase = null;
-    selectedBuilding = null;
-    selectedSpaceship = null;
-
-    uiPanel.style.display = "block";
-    uiPanel.innerHTML = `
-      <strong>Colonist</strong><br>
-      State: <span id="colonistState">${currentColonist.state}</span><br>
-      Carrying:<br><ul id="colonistCarrying"></ul>
-    `;
-  } else if (selectedBase && lastUIState.ref !== selectedBase) {
-    // Switch to base UI
-		selectedBuilding = null;
-    selectedSpaceship = null;
-    lastUIState = { type: "base", ref: selectedBase };
-    planets.forEach(p => p.selectedColonist = null); // clear selection
-    let planet = planets.find(p => p.buildings.includes(selectedBase));
-
-    uiPanel.style.display = "block";
-    uiPanel.innerHTML = `
-      <strong>Base</strong><br>
-      Resources:<br><ul id="baseResources"></ul>
-      Colonists: ${planet.colonists.length}/${5 * planet.buildings.filter(b => b.type === "hab").length + 10 * planet.buildings.filter(b => b.type === "base").length}<br>
-      Create colonist:<br>
-      <button id="spawnSpecialist_miner">Create Miner</button>
-      <button id="spawnSpecialist_soldier">Create Soldier</button> (10 food, 5 water)<br>
-      Create buildings:<br>
-      <button onclick="buildHabitation()">Build Habitation Module</button> (50 structium)<br>
-    `;
-    for(fact_type in unlockedFactories){
-      let fact_class = unlockedFactories[fact_type];
-      uiPanel.innerHTML +=`<button onclick="buildFactory(${capitalize(fact_type)})">Build ${capitalize(fact_type)}</button> (`;
-      let requiredResources = (new fact_class("")).requiredResources;
-      for(resource in requiredResources){
-        uiPanel.innerHTML += `${requiredResources[resource]} ${resource}, `
-      }
-      uiPanel.innerHTML += ")<br>"
-    }
-
-    document.getElementById("spawnSpecialist_miner").onclick = () => spawnSpecialist('miner');
-    document.getElementById("spawnSpecialist_soldier").onclick = () => spawnSpecialist('soldier');
-  } else if (selectedBuilding && lastUIState.ref !== selectedBuilding) {
-		selectedBase = null;
-    selectedSpaceship = null;
-    // Switch to base UI
-    lastUIState = { type: selectedBuilding.type, ref: selectedBuilding };
-    planets.forEach(p => p.selectedColonist = null); // clear selection
-    uiPanel.style.display = "block";
-    uiPanel.innerHTML = `
-      <strong>${selectedBuilding.type}</strong><br>
-    `;
-    if(selectedBuilding.factory){
-      uiPanel.innerHTML+=`Number of workers: ${selectedBuilding.factory.workers}<br>`
-    }
-  } else if (selectedSpaceship && lastUIState.ref !== selectedSpaceship) {
-    // Switch to spaceship UI
-    lastUIState = { type: "spaceship", ref: selectedSpaceship };
-    planets.forEach(p => p.selectedColonist = null); // clear selection
-    selectedBase = null;
-    selectedBuilding = null;
-
-    uiPanel.style.display = "block";
-    uiPanel.innerHTML = `
-      <strong>Spaceship</strong><br>
-      Resources:<br><ul id="spaceshipResources"></ul>
-			<p style="visibility:hidden;" id="placeholderBaseResources">Base Resources:<br><ul id="baseResources"></ul></p>
-      Remaining space: ${selectedSpaceship.capacity}<br>
-      Colonists: ${selectedSpaceship.colonists.length}/${selectedSpaceship.colonist_capacity}<br>
-			<button id="disembarkAll" style="visibility:hidden;">Disembark colonists</button><br>
-    `;
-		if (selectedSpaceship.landed && selectedSpaceship.landedPlanet.buildings.find(b => b.type === "base")) {
-      const base = selectedSpaceship.landedPlanet.buildings.find(b => b.type === "base");
-      document.getElementById("placeholderBaseResources").style.display = "block";
-
-      uiPanel.innerHTML += `
-        <h3>Transfer Resources</h3>
-        <form id="resourceTransferForm">
-          <label for="resourceType">Resource Type:</label>
-          <select id="resourceType">
-            <option value="">Select Resource</option>
-          </select><br>
-          <label for="transferAmount">Amount:</label>
-          <input type="number" id="transferAmount" min="1"><br>
-          <button type="button" onclick="transferResources()">Transfer to Base</button>
-          <button type="button" onclick="transferResources(true)">Transfer to Spaceship</button>
-        </form>
-      `;
-
-      // Populate the resource type dropdown
-      const resourceTypeSelect = document.getElementById("resourceType");
-      for (let type in base.resources) {
-          const option = document.createElement("option");
-          option.value = type;
-          option.textContent = type;
-          resourceTypeSelect.appendChild(option);
-        
-      }
-  	for (let type in selectedSpaceship.resources) {
-          const option = document.createElement("option");
-          option.value = type;
-          option.textContent = type;
-          resourceTypeSelect.appendChild(option);
-        
-      }
+  const resourceType = document.getElementById("resourceType").value;
+  const amount = parseInt(document.getElementById("transferAmount").value, 10);
+  if (!resourceType || isNaN(amount) || amount <= 0) {
+    notify("Please select a valid resource type and amount");
+    return;
   }
-		
-  } else if (!currentColonist && !selectedBase && !selectedBuilding && !selectedSpaceship) {
-    // Nothing selected
+
+  if (toSpaceship) {
+    if ((base.resources[resourceType] || 0) < amount) { notify("Not enough resources in the base"); return; }
+    if (s.capacity < amount) { notify("Not enough space in the spaceship"); return; }
+    base.resources[resourceType] -= amount;
+    s.capacity -= amount;
+    s.resources[resourceType] = (s.resources[resourceType] || 0) + amount;
+  } else {
+    if ((s.resources[resourceType] || 0) < amount) { notify("Not enough resources in the spaceship"); return; }
+    s.resources[resourceType] -= amount;
+    s.capacity = Math.min(s.max_capacity, s.capacity + amount);
+    base.resources[resourceType] = (base.resources[resourceType] || 0) + amount;
+  }
+}
+
+// =====================================================================
+//  UI PANEL (HTML is built once per selection; only dynamic parts are refreshed)
+// =====================================================================
+function setHTML(id, html) {
+  const el = document.getElementById(id);
+  if (el && el._html !== html) { el.innerHTML = html; el._html = html; }
+}
+function setText(id, text) {
+  const el = document.getElementById(id);
+  if (el && el.textContent !== String(text)) el.textContent = text;
+}
+function setDisplay(id, display) {
+  const el = document.getElementById(id);
+  if (el && el.style.display !== display) el.style.display = display;
+}
+function resourceListHTML(res) {
+  return Object.entries(res)
+    .filter(([, v]) => v > EPS)
+    .map(([type, v]) => `<li>${type}: ${Math.floor(v)}</li>`)
+    .join("");
+}
+
+function showColonistPanel() {
+  uiPanel.innerHTML = `
+    <strong>Colonist</strong><br>
+    State: <span id="colonistState"></span><br>
+    Carrying:<ul id="colonistCarrying"></ul>`;
+}
+
+function showBasePanel() {
+  const factoryButtons = Object.entries(unlockedFactories).map(([key, cls]) => {
+    const cost = Object.entries(new cls(null).requiredResources)
+      .map(([res, n]) => `${n} ${res}`).join(", ");
+    return `<button data-factory="${key}">Build ${prettyName(key)}</button> (${cost})<br>`;
+  }).join("");
+
+  uiPanel.innerHTML = `
+    <strong>Base</strong><br>
+    Resources:<ul id="baseResources"></ul>
+    Colonists: <span id="baseColonists"></span><br>
+    Create colonist (10 food, 5 water):<br>
+    <button id="spawnSpecialist_miner">Create Miner</button>
+    <button id="spawnSpecialist_soldier">Create Soldier</button><br>
+    Create buildings:<br>
+    <button id="buildHab">Build Habitation Module</button> (50 structium)<br>
+    ${factoryButtons}`;
+
+  document.getElementById("spawnSpecialist_miner").onclick = () => spawnSpecialist("miner");
+  document.getElementById("spawnSpecialist_soldier").onclick = () => spawnSpecialist("soldier");
+  document.getElementById("buildHab").onclick = buildHabitation;
+  uiPanel.querySelectorAll("[data-factory]").forEach(btn => {
+    btn.onclick = () => buildFactory(unlockedFactories[btn.dataset.factory]);
+  });
+}
+
+function showBuildingPanel(b) {
+  uiPanel.innerHTML = `
+    <strong>${prettyName(b.type)}</strong><br>
+    HP: ${b.hp}<br>
+    ${b.factory ? 'Number of workers: <span id="buildingWorkers"></span><br>' : ""}`;
+}
+
+function showSpaceshipPanel() {
+  uiPanel.innerHTML = `
+    <strong>Spaceship</strong><br>
+    Resources:<ul id="spaceshipResources"></ul>
+    Remaining space: <span id="shipCapacity"></span><br>
+    Colonists: <span id="shipColonists"></span><br>
+    <button id="disembarkAll" style="display:none">Disembark colonists</button>
+    <div id="baseSection" style="display:none">
+      Base resources:<ul id="baseResources"></ul>
+      <h3>Transfer Resources</h3>
+      <label for="resourceType">Resource Type:</label>
+      <select id="resourceType"></select><br>
+      <label for="transferAmount">Amount:</label>
+      <input type="number" id="transferAmount" min="1" value="10"><br>
+      <button id="transferToBase">Transfer to Base</button>
+      <button id="transferToShip">Transfer to Spaceship</button>
+    </div>`;
+  document.getElementById("disembarkAll").onclick = () => selectedSpaceship?.disembarkAll();
+  document.getElementById("transferToBase").onclick = () => transferResources(false);
+  document.getElementById("transferToShip").onclick = () => transferResources(true);
+}
+
+function refreshResourceSelect(types) {
+  const sel = document.getElementById("resourceType");
+  const signature = types.join("|");
+  if (!sel || sel.dataset.sig === signature) return;
+  const previous = sel.value;
+  sel.innerHTML = types.map(t => `<option value="${t}">${t}</option>`).join("");
+  if (types.includes(previous)) sel.value = previous;
+  sel.dataset.sig = signature;
+}
+
+function updatePanelDynamic() {
+  const { type, ref } = lastUIState;
+  if (type === "colonist") {
+    setText("colonistState", ref.state);
+    setHTML("colonistCarrying", resourceListHTML(ref.carrying));
+  } else if (type === "base") {
+    const planet = getPlanetOf(ref);
+    const housing = 5 * planet.buildings.filter(b => b.type === "hab").length +
+                    10 * planet.buildings.filter(b => b.type === "base").length;
+    setHTML("baseResources", resourceListHTML(ref.resources));
+    setText("baseColonists", `${planet.colonists.length}/${housing}`);
+  } else if (type === "building") {
+    if (ref.factory) setText("buildingWorkers", ref.factory.workers);
+  } else if (type === "spaceship") {
+    const s = ref;
+    setHTML("spaceshipResources", resourceListHTML(s.resources));
+    setText("shipCapacity", Math.floor(s.capacity));
+    setText("shipColonists", `${s.colonists.length}/${s.colonist_capacity}`);
+    setDisplay("disembarkAll", s.landed && s.colonists.length > 0 ? "inline-block" : "none");
+
+    const base = s.landed ? s.landedPlanet.getBase() : null;
+    setDisplay("baseSection", base ? "block" : "none");
+    if (base) {
+      setHTML("baseResources", resourceListHTML(base.resources));
+      refreshResourceSelect([...new Set([...Object.keys(base.resources), ...Object.keys(s.resources)])]);
+    }
+  }
+}
+
+function updateUIPanel() {
+  const currentColonist = planets.find(p => p.selectedColonist)?.selectedColonist ?? null;
+  const target =
+    currentColonist  ? { type: "colonist",  ref: currentColonist } :
+    selectedBase     ? { type: "base",      ref: selectedBase } :
+    selectedBuilding ? { type: "building",  ref: selectedBuilding } :
+    selectedSpaceship? { type: "spaceship", ref: selectedSpaceship } : null;
+
+  if (!target) {
     if (lastUIState.type !== null) {
       uiPanel.style.display = "none";
       uiPanel.innerHTML = "";
       lastUIState = { type: null, ref: null };
     }
-  }
-
-  // If panel is showing, update dynamic parts
-  if (lastUIState.type === "colonist") {
-    const c = lastUIState.ref;
-    document.getElementById("colonistState").textContent = c.state;
-    const ul = document.getElementById("colonistCarrying");
-    ul.innerHTML = "";
-    for (let type in c.carrying) {
-      ul.innerHTML += `<li>${type}: ${c.carrying[type]}</li>`;
-    }
-  } else if (lastUIState.type === "base") {
-    const b = lastUIState.ref;
-    const ul = document.getElementById("baseResources");
-    ul.innerHTML = "";
-    for (let type in b.resources) {
-      ul.innerHTML += `<li>${type}: ${Math.floor(b.resources[type])}</li>`;
-    }
-  } else if (lastUIState.type === "spaceship") {
-    const s = lastUIState.ref;
-    const ul = document.getElementById("spaceshipResources");
-    ul.innerHTML = "";
-    for (let type in s.resources) {
-      ul.innerHTML += `<li>${type}: ${Math.floor(s.resources[type])}</li>`;
-    }
-		if(s.landed){
-			document.getElementById("disembarkAll").style.visibility = "visible";
-			document.getElementById("disembarkAll").onclick = function(e){
-			  console.log(e);
-			  s.disembarkAll();
-			  selectedSpaceship = null;
-			  updateUIPanel();
-			  selectedSpaceship = s;
-			  updateUIPanel();
-			selectedSpaceship = null;
-			}
-		}else{
-			document.getElementById("disembarkAll").style.visibility = "hidden";
-		}
-    if((s.landed) && (s.landedPlanet.buildings.find(b=>b.type==="base"))){
-			
-			var base = s.landedPlanet.buildings.find(b=>b.type==="base");
-			document.getElementById("placeholderBaseResources").style.visibility = "visible";
-			var ul2 = document.getElementById("baseResources");
-    	ul2.innerHTML = "";
-			for (let type in base.resources) {
-	      ul2.innerHTML += `<li>${type}: ${base.resources[type]}</li>`;
-	    }
-    }
-  }
-}
-
-function transferResources(toSpaceship = false) {
-  const resourceType = document.getElementById("resourceType").value;
-  const transferAmount = parseInt(document.getElementById("transferAmount").value, 10);
-
-  if (!resourceType || isNaN(transferAmount) || transferAmount <= 0) {
-    alert("Please select a valid resource type and amount.");
     return;
   }
 
-  if (toSpaceship) {
-    // Transfer from base to spaceship
-    const base = selectedSpaceship.landedPlanet.buildings.find(b => b.type === "base");
-    if (base.resources[resourceType] >= transferAmount && selectedSpaceship.capacity>=transferAmount) {
-      base.resources[resourceType] -= transferAmount;
-			selectedSpaceship.capacity -= transferAmount;
-      selectedSpaceship.resources[resourceType] = (selectedSpaceship.resources[resourceType] || 0) + transferAmount;
-    } else {
-      alert("Not enough resources in the base.");
-    }
-  } else {
-    // Transfer from spaceship to base
-    if (selectedSpaceship.resources[resourceType] >= transferAmount) {
-      selectedSpaceship.resources[resourceType] -= transferAmount;
-			selectedSpaceship.capacity = Math.min(selectedSpaceship.max_capacity, selectedSpaceship.capacity+transferAmount);
-      const base = selectedSpaceship.landedPlanet.buildings.find(b => b.type === "base");
-      base.resources[resourceType] = (base.resources[resourceType] || 0) + transferAmount;
-    } else {
-      alert("Not enough resources in the spaceship.");
+  if (lastUIState.ref !== target.ref) {
+    lastUIState = target;
+    uiPanel.style.display = "block";
+    switch (target.type) {
+      case "colonist":  showColonistPanel(); break;
+      case "base":      showBasePanel(); break;
+      case "building":  showBuildingPanel(target.ref); break;
+      case "spaceship": showSpaceshipPanel(); break;
     }
   }
+  updatePanelDynamic();
 }
 
+// =====================================================================
+//  WORLD GENERATION
+// =====================================================================
+function generatePlanets(n = 5) {
+  const list = [];
+  const maxTries = 500;
 
-function update() {
-  ctx.setTransform(1, 0, 0, 1, 0, 0); // reset any transform
+  for (let i = 0; i < n; i++) {
+    let tries = 0;
+    while (tries < maxTries) {
+      const baseRadius = 500 + Math.random() * 2000;
+      const amplitude = 20 + Math.random() * 20;
+      const x = (Math.random() - 0.5) * 200000;
+      const y = (Math.random() - 0.5) * 68000;
+
+      const newPlanet = new Planet(x, y, baseRadius, amplitude);
+      const tooClose = list.some(p => {
+        const dist = Math.hypot(p.center.x - newPlanet.center.x, p.center.y - newPlanet.center.y);
+        return dist < 2 * (p.baseRadius + newPlanet.baseRadius);
+      });
+
+      if (!tooClose) {
+        list.push(newPlanet);
+        // Maybe add a moon
+        if (Math.random() > 0.6) {
+          let tries2 = 0;
+          while (tries2 < maxTries) {
+            const moonBaseRadius = 100 + Math.random() * 350;
+            const moonAmplitude = 20 + Math.random() * 20;
+            const moonAngle = TWO_PI * Math.random();
+            const moonDistance = (1.3 + 2 * Math.random()) * (moonBaseRadius + baseRadius);
+            const mx = newPlanet.center.x + Math.cos(moonAngle) * moonDistance;
+            const my = newPlanet.center.y + Math.sin(moonAngle) * moonDistance;
+
+            const newMoon = new Planet(mx, my, moonBaseRadius, moonAmplitude);
+            const tooClose2 = list.some(p => {
+              const dist2 = Math.hypot(p.center.x - newMoon.center.x, p.center.y - newMoon.center.y);
+              return dist2 < 2 * (p.baseRadius + newMoon.baseRadius);
+            });
+            if (!tooClose2) { list.push(newMoon); break; }
+            tries2++;
+          }
+        }
+        break;
+      }
+      tries++;
+    }
+  }
+  return list;
+}
+
+// =====================================================================
+//  GAME LOOP: update(dt) = simulation, render() = drawing
+// =====================================================================
+function update(dt) {
+  for (const planet of planets) {
+    planet.update(dt);
+    for (const building of planet.buildings) {
+      if (building.factory) building.factory.process(building.factory.base.resources, dt);
+    }
+  }
+  for (const spaceship of spaceships) spaceship.update(dt);
+}
+
+function render() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  // Apply global camera transform
   ctx.setTransform(zoom, 0, 0, zoom, panX, panY);
 
-  for (let planet of planets) {
-    planet.draw();
-    for (let building of planet.buildings) {
-      if (building.factory) {
-        building.factory.process(building.factory.base.resources);
-      }
-    }
+  const view = {
+    left: -panX / zoom,
+    top: -panY / zoom,
+    right: (canvas.width - panX) / zoom,
+    bottom: (canvas.height - panY) / zoom,
+  };
+  for (const planet of planets) {
+    if (planet.isVisible(view)) planet.draw();    // off-screen planets are skipped
   }
-  for (let spaceship of spaceships){
-	spaceship.draw()
-  }
-  updateUIPanel();
-  requestAnimationFrame(update);
+  for (const spaceship of spaceships) spaceship.draw();
 }
 
-//TECH TREE
-//ideas: scout, cargo, military and colonisator spaceships.
-//
-var techTreeData = {
-  "advanced_mining": {
-    cost: 50,
-    unlocks: ["carbon_extractor"],
-    prerequisites: [],
-    description: "Unlocks ability to extract carbon from volcanic/toxic planets."
-  },
-  "silicon_processing": {
-    cost: 50,
-    unlocks: ["silicon_refiner"],
-    prerequisites: [],
-    description: "Allows refining of silicon from natural resources."
-  },
-  "electronics": {
-    cost: 100,
-    unlocks: ["electronics_factory"],
-    prerequisites: ["advanced_mining", "silicon_processing"],
-    description: "Enables advanced circuit manufacturing."
-  },
-  "science_research": {
-    cost: 150,
-    unlocks: ["research_lab"],
-    prerequisites: ["electronics"],
-    description: "Allows construction of research labs to generate science."
-  }
+let lastTime = performance.now();
+function frame(now) {
+  const dt = Math.min(Math.max((now - lastTime) / 1000, 0), 0.1); // seconds, capped after tab switch
+  lastTime = now;
+  update(dt);
+  render();
+  updateUIPanel();
+  requestAnimationFrame(frame);
+}
+
+// =====================================================================
+//  INIT
+// =====================================================================
+planets = generatePlanets(15);
+const homePlanet = planets[0];
+homePlanet.spawnBase(Math.random() * TWO_PI);
+const homeBase = homePlanet.buildings[0];
+homeBase.resources = { food: 100, water: 100 };
+
+const basePos = homePlanet.getSurfacePosition(homeBase.angle);
+centerOn(basePos.x, basePos.y);
+
+spaceships = [new Spaceship(
+  homePlanet.center.x + 1.3 * homePlanet.baseRadius * Math.cos(homeBase.angle),
+  homePlanet.center.y + 1.3 * homePlanet.baseRadius * Math.sin(homeBase.angle)
+)];
+
+// Tech tree (not wired yet - step 5)
+const techTreeData = {
+  advanced_mining:   { cost: 50,  unlocks: ["carbon_extractor"],   prerequisites: [], description: "Unlocks ability to extract carbon from volcanic/toxic planets." },
+  silicon_processing:{ cost: 50,  unlocks: ["silicon_refiner"],    prerequisites: [], description: "Allows refining of silicon from natural resources." },
+  electronics:       { cost: 100, unlocks: ["electronics_factory"],prerequisites: ["advanced_mining", "silicon_processing"], description: "Enables advanced circuit manufacturing." },
+  science_research:  { cost: 150, unlocks: ["research_lab"],       prerequisites: ["electronics"], description: "Allows construction of research labs to generate science." }
 };
 
-// Create a spaceship
-var spaceships = [new Spaceship(planets[0].center.x + 1.3 * planets[0].baseRadius * Math.cos(planets[0].buildings[0].angle), planets[0].center.y + 1.3 * planets[0].baseRadius * Math.sin(planets[0].buildings[0].angle))];
-update();
+requestAnimationFrame(frame);
 </script>
 </body>
 </html>
