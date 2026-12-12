@@ -123,9 +123,9 @@ function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a
 function hashSeed(str){let h=1779033703^str.length;for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19;}return h>>>0;}
 
 const DIFFICULTY = {
-  easy:   { label: "Easy",   systems: 5, richness: 1.5, raidInterval: 210, outpostGrowthInterval: 150, threatScale: 0.75, start: { food: 200, water: 200, structium: 150, iron: 100, copper: 50 } },
-  normal: { label: "Normal", systems: 7, richness: 1.0, raidInterval: 150, outpostGrowthInterval: 110, threatScale: 1.0,  start: { food: 120, water: 120, structium: 80, iron: 50 } },
-  hard:   { label: "Hard",   systems: 9, richness: 0.7, raidInterval: 105, outpostGrowthInterval: 80,  threatScale: 1.35, start: { food: 80,  water: 70,  structium: 50, iron: 30 } },
+  easy:   { label: "Easy",   systems: 5, richness: 1.5, raidInterval: 210, outpostGrowthInterval: 300, threatScale: 0.25, start: { food: 200, water: 200, structium: 150, iron: 100, copper: 50 } },
+  normal: { label: "Normal", systems: 7, richness: 1.0, raidInterval: 150, outpostGrowthInterval: 220, threatScale: 0.5,  start: { food: 120, water: 120, structium: 80, iron: 50 } },
+  hard:   { label: "Hard",   systems: 9, richness: 0.7, raidInterval: 105, outpostGrowthInterval: 160,  threatScale: 0.75, start: { food: 80,  water: 70,  structium: 50, iron: 30 } },
 };
 let settings = DIFFICULTY.normal;
 let gameTime = 0;
@@ -2023,7 +2023,7 @@ function spawnEnemyRaid() {
 
   raidCount += 1;
   const tier = getEnemyTier();
-  const shipCount = Math.min(5, 1 + Math.floor((raidCount - 1) / 2) + Math.floor((tier - 1) / 2));
+  const shipCount = Math.min(5, 1 + Math.floor((tier - 1) / 2));
   const soldiersPerShip = Math.min(5, 2 + Math.floor(tier / 2));
 
   for (let s = 0; s < shipCount; s++) {
