@@ -302,7 +302,8 @@ const resources_colors = {
 const buildingFallbackColors = {
   base: "#4a90d9", enemy_base: "#b71c1c", hab: "#8e7cc3", farm: "#6aa84f",
   lab: "#e06666", mine: "#b45f06", solar_panels: "#f1c232", turret: "#546e7a",
-  orbital_relay: "#00bcd4", electronics_factory: "#26a69a"
+  orbital_relay: "#00bcd4", electronics_factory: "#26a69a",
+  structium_extractor: "#d97706", water_extractor: "#38bdf8"
 };
 
 const planetTypes = ['desert', 'jungle', 'lava', 'ice', 'rocky'];
@@ -1311,14 +1312,28 @@ class Farm extends Factory { constructor(base) { super('farm', { water: 0.02 }, 
 class Lab extends Factory { constructor(base) { super('lab', {}, { science: 0.01 }, { structium: 50 }, base); } }
 class Solar_panels extends Factory { constructor(base) { super('solar_panels', {}, { energy: 0.01 }, { copper: 50 }, base); this.usesLight = true; } }
 class Mine extends Factory { constructor(base) { super('mine', { energy: 0.04 }, { copper: 0.01, iron: 0.01, gold: 0.01 }, { structium: 100, iron: 50 }, base); } }
+class Structium_extractor extends Factory { constructor(base) { super('structium_extractor', { energy: 0.03 }, { structium: 0.015 }, { iron: 80, copper: 40 }, base); } }
+class Water_extractor extends Factory { constructor(base) { super('water_extractor', { energy: 0.025 }, { water: 0.02 }, { structium: 70, iron: 50 }, base); } }
 class Electronics_factory extends Factory { constructor(base) { super('electronics_factory', { gold: 0.01, silicon: 0.01 }, { electronic_circuits: 0.01 }, { structium: 100, iron: 100 }, base); } }
 class Orbital_relay extends Factory { constructor(base) { super('orbital_relay', { energy: 0.02 }, { science: 0.015 }, { structium: 120, copper: 60 }, base); } }
+
+const STRUCTIUM_PLANET_TYPES = new Set(["desert", "lava", "rocky"]);
+const WATER_PLANET_TYPES = new Set(["ice"]);
+
+function canBuildFactoryOnPlanet(key, planet) {
+  if (!planet) return false;
+  if (key === "structium_extractor") return STRUCTIUM_PLANET_TYPES.has(planet.type);
+  if (key === "water_extractor") return WATER_PLANET_TYPES.has(planet.type);
+  return true;
+}
 
 const unlockedFactories = {
   farm: Farm,
   lab: Lab,
   mine: Mine,
   solar_panels: Solar_panels,
+  structium_extractor: Structium_extractor,
+  water_extractor: Water_extractor,
   electronics_factory: Electronics_factory,
   orbital_relay: Orbital_relay,
 };
@@ -1955,6 +1970,7 @@ function repairSpaceship() {
 }
 function buildFactory(factoryClass) {
   if (!selectedBase) return;
+  const planet = getPlanetOf(selectedBase);
   const factory = new factoryClass(selectedBase);
   if (factory.type === "electronics_factory" && !hasTech("electronics_factory")) {
     notify("Research Electronics Factory in Tech Tree first");
@@ -1964,11 +1980,15 @@ function buildFactory(factoryClass) {
     notify("Research Orbital Relay in Tech Tree first");
     return;
   }
+  if (!canBuildFactoryOnPlanet(factory.type, planet)) {
+    notify(`${prettyName(factory.type)} cannot be built on a ${planet?.type} planet`);
+    return;
+  }
   const req = factory.requiredResources;
   const missing = Object.entries(req).filter(([r, n]) => (selectedBase.resources[r] || 0) < n).map(([r, n]) => `${r} ${Math.floor(selectedBase.resources[r] || 0)}/${n}`);
   if (missing.length) { notify(`Missing: ${missing.join(", ")}`); return; }
   for (const r in req) selectedBase.resources[r] -= req[r];
-  placeBuilding(getPlanetOf(selectedBase), selectedBase, { type: factory.type, factory });
+  placeBuilding(planet, selectedBase, { type: factory.type, factory });
 }
 function spawnSpecialist(type) {
   if (type === "tank" && !hasTech("mech_tank")) { notify("Research Combat Mech Tank in Tech Tree first"); return; }
@@ -2045,9 +2065,9 @@ function showBasePanel() {
   const planet = selectedBase ? getPlanetOf(selectedBase) : null;
   const factoryButtons = Object.entries(unlockedFactories)
     .filter(([key]) => {
-      if (key === "electronics_factory") return hasTech("electronics_factory");
-      if (key === "orbital_relay") return hasTech("orbital_relay");
-      return true;
+      if (key === "electronics_factory" && !hasTech("electronics_factory")) return false;
+      if (key === "orbital_relay" && !hasTech("orbital_relay")) return false;
+      return canBuildFactoryOnPlanet(key, planet);
     })
     .map(([key, cls]) => {
       const cost = Object.entries(new cls(null).requiredResources).map(([res, n]) => `${n} ${res}`).join(", ");
@@ -2068,7 +2088,7 @@ function showBasePanel() {
     : "";
 
   uiPanel.innerHTML = `
-    <strong>Base — ${planet ? planet.name : ""}</strong> (HP: <span id="baseHp"></span>)<br>Resources:<ul id="baseResources"></ul>Colonists: <span id="baseColonists"></span><br>
+    <strong>Base — ${planet ? `${planet.name} (${planet.type})` : ""}</strong> (HP: <span id="baseHp"></span>)<br>Resources:<ul id="baseResources"></ul>Colonists: <span id="baseColonists"></span><br>
     <strong>Units & Fleet:</strong><br>
     <button id="spawnSpecialist_miner">Miner</button> <button id="spawnSpecialist_soldier">Soldier</button> (10 food, 5 water)<br>
     ${tankBtn}
