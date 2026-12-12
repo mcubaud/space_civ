@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Modular Multi-Planet View - Escalating Combat & Trade</title>
+  <title>Modular Multi-Planet View - Tech Tree & Trade</title>
   <style>
     body { margin: 0; overflow: hidden; font-family: sans-serif; }
     canvas { display: block; background: #000; }
@@ -19,16 +19,17 @@
     }
     #uiPanel { top: 20px; left: 20px; display: none; max-height: 620px; overflow: auto; }
     #uiPanel ul { margin: 4px 0; padding-left: 20px; }
-    #uiPanel button {
+    #uiPanel button, #techModal button {
       margin: 2px 0;
       cursor: pointer;
       background: #2b3548;
       color: #fff;
       border: 1px solid #4a5a78;
       border-radius: 4px;
-      padding: 3px 8px;
+      padding: 4px 9px;
     }
-    #uiPanel button:hover { background: #3c4b66; }
+    #uiPanel button:hover, #techModal button:hover:not(:disabled) { background: #3c4b66; }
+    #techModal button:disabled { opacity: 0.45; cursor: not-allowed; }
     #uiPanel button.deploy {
       background: #1f6f54;
       border-color: #36b388;
@@ -36,6 +37,34 @@
     }
     #uiPanel button.deploy:hover { background: #278c6a; }
     #techTreePanel { top: 20px; right: 20px; font-size: 13px; }
+    #techModal {
+      display: none;
+      position: fixed;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: min(760px, 92vw);
+      max-height: 80vh;
+      overflow: auto;
+      z-index: 25;
+      padding: 16px 20px;
+    }
+    .tech-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .tech-card {
+      background: rgba(255,255,255,0.05);
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .tech-card.unlocked { border-color: #36b388; background: rgba(54,179,136,0.12); }
+    .tech-meta { font-size: 11px; color: #b8c4d9; }
     #notifications {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
       z-index: 20; display: flex; flex-direction: column; gap: 6px;
@@ -54,10 +83,18 @@
 <div id="techTreePanel" class="panel">
   <strong>Controls & Threat</strong><br>
   • Left click: Select | Right click: Move / Attack<br>
-  • <b>S</b>: Ship | <b>I</b>: Idle colonist | <b>C</b>: Center<br>
+  • <b>T</b>: Tech Tree | <b>S</b>: Ship | <b>I</b>: Idle | <b>C</b>: Center<br>
+  • Global Science: <b id="globalScience">0</b> <button id="openTechBtn" style="padding:2px 6px;margin-left:4px">Tech Tree</button><br>
   • Threat: <span id="threatLevel">1.0</span> (Tier <span id="enemyTier">1</span>)<br>
   • Next raid (#<span id="raidNumber">1</span>): <span id="raidTimer">--</span>s<br>
   • Outpost growth: <span id="outpostTimer">--</span>s
+</div>
+<div id="techModal" class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <strong>Global Tech Tree — Science: <span id="modalScience">0</span></strong>
+    <button id="closeTechBtn">Close (T / Esc)</button>
+  </div>
+  <div id="techCategories"></div>
 </div>
 <div id="notifications"></div>
 <div id="hud" class="panel" style="left:20px;bottom:20px;min-width:0;padding:4px 10px;font-size:12px"></div>
@@ -80,20 +117,15 @@ const EPS = 1e-6;
 const COLONIST_CAPACITY = 20;
 const MIN_ZOOM = 0.002, MAX_ZOOM = 4;
 
-// Tech tree flags (autoMiner stays locked by default until unlocked in tech tree)
-const unlockedTechs = {
-  autoMiner: false,
-};
-
 function normAngle(a) { return ((a % TWO_PI) + TWO_PI) % TWO_PI; }
 let rng = Math.random;
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 function hashSeed(str){let h=1779033703^str.length;for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19;}return h>>>0;}
 
 const DIFFICULTY = {
-  easy:   { label: "Easy",   systems: 5, richness: 1.5, raidInterval: 210, outpostGrowthInterval: 300, threatScale: 0.25, start: { food: 200, water: 200, structium: 150, iron: 100, copper: 50 } },
-  normal: { label: "Normal", systems: 7, richness: 1.0, raidInterval: 150, outpostGrowthInterval: 220, threatScale: 0.5,  start: { food: 120, water: 120, structium: 80, iron: 50 } },
-  hard:   { label: "Hard",   systems: 9, richness: 0.7, raidInterval: 105, outpostGrowthInterval: 160,  threatScale: 0.75, start: { food: 80,  water: 70,  structium: 50, iron: 30 } },
+  easy:   { label: "Easy",   systems: 5, richness: 1.5, raidInterval: 210, outpostGrowthInterval: 150, threatScale: 0.75, start: { food: 200, water: 200, structium: 150, iron: 100, copper: 50 } },
+  normal: { label: "Normal", systems: 7, richness: 1.0, raidInterval: 150, outpostGrowthInterval: 110, threatScale: 1.0,  start: { food: 120, water: 120, structium: 80, iron: 50 } },
+  hard:   { label: "Hard",   systems: 9, richness: 0.7, raidInterval: 105, outpostGrowthInterval: 80,  threatScale: 1.35, start: { food: 80,  water: 70,  structium: 50, iron: 30 } },
 };
 let settings = DIFFICULTY.normal;
 let gameTime = 0;
@@ -102,6 +134,14 @@ let nextRaidTime = 150;
 let nextOutpostGrowthTime = 110;
 let stars = [];
 let projectiles = [];
+
+// Global empire science & shared unlocked technologies
+let globalScience = 0;
+const unlockedTechIds = new Set();
+const unlockedTechs = {
+  autoMiner: false,
+  hullPlating: false,
+};
 
 function getThreatLevel() {
   const timeFactor = gameTime / 180;
@@ -236,7 +276,8 @@ const resources_colors = {
 
 const buildingFallbackColors = {
   base: "#4a90d9", enemy_base: "#b71c1c", hab: "#8e7cc3", farm: "#6aa84f",
-  lab: "#e06666", mine: "#b45f06", solar_panels: "#f1c232", turret: "#546e7a"
+  lab: "#e06666", mine: "#b45f06", solar_panels: "#f1c232", turret: "#546e7a",
+  orbital_relay: "#00bcd4", electronics_factory: "#26a69a"
 };
 
 const planetTypes = ['desert', 'jungle', 'lava', 'ice', 'rocky'];
@@ -306,6 +347,152 @@ function releaseColonist(c) {
     c.assignedFactory = null;
   }
   c.combatTarget = null;
+}
+
+// =====================================================================
+//  MODULAR TECH TREE
+// =====================================================================
+const TECH_CATEGORIES = {
+  building: "Buildings",
+  ship:     "Spaceships",
+  unit:     "Ground Units",
+  upgrade:  "Upgrades",
+};
+
+const TECH_TREE = {
+  electronics_factory: {
+    id: "electronics_factory",
+    name: "Electronics Factory",
+    category: "building",
+    cost: 40,
+    requires: [],
+    description: "Unlocks circuit manufacturing from gold and silicon.",
+  },
+  orbital_relay: {
+    id: "orbital_relay",
+    name: "Orbital Relay",
+    category: "building",
+    cost: 85,
+    requires: ["electronics_factory"],
+    description: "Unlocks Orbital Relay building (+25% global science output).",
+  },
+  colony_ship: {
+    id: "colony_ship",
+    name: "Colony Ship",
+    category: "ship",
+    cost: 50,
+    requires: [],
+    description: "Unlocks colony ships that deploy as new planetary bases.",
+  },
+  trade_ship: {
+    id: "trade_ship",
+    name: "Trade Ship",
+    category: "ship",
+    cost: 75,
+    requires: ["colony_ship"],
+    description: "Unlocks autonomous trade ships balancing empire stock.",
+  },
+  mech_tank: {
+    id: "mech_tank",
+    name: "Combat Mech Tank",
+    category: "unit",
+    cost: 65,
+    requires: ["electronics_factory"],
+    description: "Unlocks heavy ground combat vehicles (optional).",
+  },
+  auto_miner: {
+    id: "auto_miner",
+    name: "Auto-Miner AI",
+    category: "upgrade",
+    cost: 60,
+    requires: [],
+    description: "Enables auto-mining weighted by distance and base deficit.",
+    onUnlock: () => { unlockedTechs.autoMiner = true; },
+  },
+  hull_plating: {
+    id: "hull_plating",
+    name: "Reactive Hull Plating",
+    category: "upgrade",
+    cost: 95,
+    requires: ["auto_miner"],
+    description: "+25% max HP on player ships and bases.",
+    onUnlock: () => {
+      unlockedTechs.hullPlating = true;
+      for (const s of spaceships) {
+        if (s.faction === "player") {
+          s.maxHp = Math.round(s.maxHp * 1.25);
+          s.hp = Math.min(s.maxHp, s.hp * 1.25);
+        }
+      }
+      for (const { base } of getAllPlayerBases()) {
+        base.maxHp = Math.round(base.maxHp * 1.25);
+        base.hp = Math.min(base.maxHp, base.hp * 1.25);
+      }
+    },
+  },
+};
+
+function hasTech(id) { return unlockedTechIds.has(id); }
+function canResearchTech(id) {
+  const tech = TECH_TREE[id];
+  if (!tech || hasTech(id)) return false;
+  const prereqsOk = (tech.requires || []).every(req => hasTech(req));
+  return prereqsOk && globalScience >= tech.cost;
+}
+function researchTech(id) {
+  const tech = TECH_TREE[id];
+  if (!tech || hasTech(id)) return;
+  const missingReq = (tech.requires || []).filter(req => !hasTech(req));
+  if (missingReq.length) {
+    notify(`Requires: ${missingReq.map(r => TECH_TREE[r]?.name || r).join(", ")}`);
+    return;
+  }
+  if (globalScience < tech.cost) {
+    notify(`Need ${tech.cost} global science`);
+    return;
+  }
+  globalScience -= tech.cost;
+  unlockedTechIds.add(id);
+  if (tech.onUnlock) tech.onUnlock();
+  notify(`Tech unlocked: ${tech.name}!`, "info");
+  renderTechTreeModal();
+  if (lastUIState.type === "base") showBasePanel();
+}
+
+function renderTechTreeModal() {
+  setText("modalScience", Math.floor(globalScience));
+  const container = document.getElementById("techCategories");
+  let html = "";
+  for (const [catKey, catLabel] of Object.entries(TECH_CATEGORIES)) {
+    const items = Object.values(TECH_TREE).filter(t => t.category === catKey);
+    if (!items.length) continue;
+    html += `<div style="margin-top:12px"><strong>${catLabel}</strong><div class="tech-grid">`;
+    for (const t of items) {
+      const unlocked = hasTech(t.id);
+      const reqText = t.requires?.length ? `Req: ${t.requires.map(r => TECH_TREE[r]?.name || r).join(", ")}` : "Direct research";
+      const disabled = unlocked || !canResearchTech(t.id);
+      const btnLabel = unlocked ? "Unlocked" : `Research (${t.cost} sci)`;
+      html += `
+        <div class="tech-card ${unlocked ? "unlocked" : ""}">
+          <div><strong>${t.name}</strong></div>
+          <div class="tech-meta">${reqText}</div>
+          <div style="font-size:12px">${t.description}</div>
+          <button data-tech="${t.id}" ${disabled ? "disabled" : ""}>${btnLabel}</button>
+        </div>`;
+    }
+    html += `</div></div>`;
+  }
+  container.innerHTML = html;
+  container.querySelectorAll("[data-tech]").forEach(btn => {
+    btn.onclick = () => researchTech(btn.dataset.tech);
+  });
+}
+
+function toggleTechTreeModal(forceState = null) {
+  const modal = document.getElementById("techModal");
+  const next = forceState !== null ? forceState : (modal.style.display !== "block");
+  modal.style.display = next ? "block" : "none";
+  if (next) renderTechTreeModal();
 }
 
 // =====================================================================
@@ -408,7 +595,12 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
   switch (e.key) {
-    case "Escape": clearSelection(); break;
+    case "Escape":
+      if (document.getElementById("techModal").style.display === "block") toggleTechTreeModal(false);
+      else clearSelection();
+      break;
+    case "t":
+    case "T": toggleTechTreeModal(); break;
     case "c": {
       const pos = getSelectionWorldPos();
       if (pos) centerOn(pos.x, pos.y);
@@ -451,8 +643,9 @@ class Spaceship {
     this.kind = kind; // "combat" | "colony" | "trade"
     this.tier = tier;
     const scale = faction === "enemy" ? 1 + (tier - 1) * 0.35 : (kind === "combat" ? 1 : 0.85);
+    const platingMult = (faction === "player" && unlockedTechs.hullPlating) ? 1.25 : 1;
 
-    this.maxHp = Math.round((faction === "player" ? 300 : 210) * scale);
+    this.maxHp = Math.round((faction === "player" ? 300 : 210) * scale * platingMult);
     this.hp = this.maxHp;
     this.maxShield = Math.round((faction === "player" ? 150 : 75) * scale);
     this.shield = this.maxShield;
@@ -928,13 +1121,16 @@ class Factory {
   }
   addWorker() { this.workers += 1; }
   removeWorker() { this.workers = Math.max(0, this.workers - 1); }
-  process(baseResources, dt, light = 1) {
+  process(baseResources, dt, light = 1, planet = null) {
     if (this.workers === 0) return;
     const k = this.workers * dt * FRAME;
     for (const r in this.inputResources) if ((baseResources[r] || 0) < this.inputResources[r] * k) return;
     for (const r in this.inputResources) baseResources[r] -= this.inputResources[r] * k;
+    const relayBonus = (planet && planet.buildings.some(b => b.type === "orbital_relay")) ? 1.25 : 1.0;
     for (const r in this.outputResources) {
-      baseResources[r] = (baseResources[r] || 0) + this.outputResources[r] * k * (this.usesLight ? light : 1);
+      const gained = this.outputResources[r] * k * (this.usesLight ? light : 1) * (r === "science" ? relayBonus : 1);
+      if (r === "science") globalScience += gained;
+      else baseResources[r] = (baseResources[r] || 0) + gained;
     }
   }
 }
@@ -943,8 +1139,16 @@ class Lab extends Factory { constructor(base) { super('lab', {}, { science: 0.01
 class Solar_panels extends Factory { constructor(base) { super('solar_panels', {}, { energy: 0.01 }, { copper: 50 }, base); this.usesLight = true; } }
 class Mine extends Factory { constructor(base) { super('mine', { energy: 0.04 }, { copper: 0.01, iron: 0.01, gold: 0.01 }, { structium: 100, iron: 50 }, base); } }
 class Electronics_factory extends Factory { constructor(base) { super('electronics_factory', { gold: 0.01, silicon: 0.01 }, { electronic_circuits: 0.01 }, { structium: 100, iron: 100 }, base); } }
+class Orbital_relay extends Factory { constructor(base) { super('orbital_relay', { energy: 0.02 }, { science: 0.015 }, { structium: 120, copper: 60 }, base); } }
 
-const unlockedFactories = { farm: Farm, lab: Lab, mine: Mine, solar_panels: Solar_panels, electronics_factory: Electronics_factory };
+const unlockedFactories = {
+  farm: Farm,
+  lab: Lab,
+  mine: Mine,
+  solar_panels: Solar_panels,
+  electronics_factory: Electronics_factory,
+  orbital_relay: Orbital_relay,
+};
 
 // =====================================================================
 //  PLANET
@@ -990,14 +1194,14 @@ class Planet {
   }
 
   spawnBase(angle, faction = "player", tier = 1) {
-    const hp = faction === "player" ? 5000 : Math.round(1200 * (1 + (tier - 1) * 0.45));
+    const baseHp = faction === "player" ? Math.round(5000 * (unlockedTechs.hullPlating ? 1.25 : 1)) : Math.round(1200 * (1 + (tier - 1) * 0.45));
     this.buildings.push({
       type: faction === "player" ? "base" : "enemy_base",
       faction,
       tier,
       number_buildings: 1,
-      hp,
-      maxHp: hp,
+      hp: baseHp,
+      maxHp: baseHp,
       angle,
       spawn_angle: angle - 100 / this.baseRadius,
       resources: faction === "player" ? {} : { iron: 120 * tier, gold: 60 * tier, structium: 100 * tier },
@@ -1054,26 +1258,26 @@ class Planet {
 
   createColonist(angle, faction = "player", role = "worker") {
     const isEnemy = faction === "enemy";
-    const isSoldier = role === "soldier" || isEnemy;
+    const isTank = role === "tank";
+    const isSoldier = role === "soldier" || isTank || isEnemy;
     const tier = isEnemy ? getEnemyTier() : 1;
-    const maxHp = isEnemy ? Math.round(90 * (1 + (tier - 1) * 0.25)) : (isSoldier ? 150 : 100);
+    const maxHp = isEnemy ? Math.round(90 * (1 + (tier - 1) * 0.25)) : (isTank ? 360 : (isSoldier ? 150 : 100));
     return {
       faction, role, angle, currentAngle: angle, targetAngle: angle, moving: false,
       carrying: {}, capacity: COLONIST_CAPACITY,
-      moveSpeed: isSoldier ? 0.014 : 0.01,
+      moveSpeed: isTank ? 0.009 : (isSoldier ? 0.014 : 0.01),
       hp: maxHp, maxHp,
-      attack: isEnemy ? Math.round(22 * (1 + (tier - 1) * 0.22)) : (isSoldier ? 38 : 6),
-      attackRange: isSoldier ? 160 : 50,
-      attackCooldown: 0, attackRate: 0.8,
-      color: isEnemy ? (tier >= 3 ? "#ff0066" : "#ff3b30") : (isSoldier ? "#ff9500" : "#e9c46a"),
+      attack: isEnemy ? Math.round(22 * (1 + (tier - 1) * 0.22)) : (isTank ? 85 : (isSoldier ? 38 : 6)),
+      attackRange: isTank ? 240 : (isSoldier ? 160 : 50),
+      attackCooldown: 0, attackRate: isTank ? 1.1 : 0.8,
+      color: isEnemy ? (tier >= 3 ? "#ff0066" : "#ff3b30") : (isTank ? "#4dd0e1" : (isSoldier ? "#ff9500" : "#e9c46a")),
       miningSpeed: isSoldier ? {} : { iron: 2 },
-      autoMine: false, // Unlocked via tech tree (unlockedTechs.autoMiner)
+      autoMine: false,
       state: "idle", targetResource: null, assignedFactory: null, combatTarget: null,
       base: faction === "player" ? (this.getBase("player") || null) : null,
     };
   }
 
-  // Weighted by arc distance and relative deficit in the base (vs total base resources)
   pickAutoMineResource(c) {
     if (!this.resources.length) return null;
     const base = c.base && !(c.base instanceof Spaceship) ? c.base : this.getBase("player");
@@ -1234,7 +1438,8 @@ class Planet {
     const k = dt * FRAME;
     c.attackCooldown = Math.max(0, (c.attackCooldown || 0) - dt);
 
-    if (c.faction === "enemy" || (c.role === "soldier" && (c.state === "idle" || c.state === "attacking"))) {
+    const isCombatUnit = c.role === "soldier" || c.role === "tank";
+    if (c.faction === "enemy" || (isCombatUnit && (c.state === "idle" || c.state === "attacking"))) {
       if (!c.combatTarget) {
         const found = this.findNearestGroundEnemy(c, c.faction === "enemy" ? 2600 : 600);
         if (found) { c.combatTarget = found; c.state = "attacking"; }
@@ -1253,7 +1458,7 @@ class Planet {
         if (c.attackCooldown <= 0) {
           c.attackCooldown = c.attackRate;
           const myPos = this.getSurfacePosition(c.currentAngle), tPos = this.getSurfacePosition(targetAngle);
-          spawnLaser(myPos.x, myPos.y, tPos.x, tPos.y, c.faction === "player" ? "#ffaa00" : "#ff2222", 2.5);
+          spawnLaser(myPos.x, myPos.y, tPos.x, tPos.y, c.faction === "player" ? "#ffaa00" : "#ff2222", c.role === "tank" ? 4.5 : 2.5);
           if (t.kind === "unit") this.damageUnit(t.ref, c.attack);
           else this.damageBuilding(t.ref, c.attack);
         }
@@ -1270,8 +1475,7 @@ class Planet {
       return;
     }
 
-    // Tech-gated auto-miner assignment when idle
-    if (c.faction === "player" && c.role !== "soldier" && c.autoMine && unlockedTechs.autoMiner && c.state === "idle") {
+    if (c.faction === "player" && !isCombatUnit && c.autoMine && unlockedTechs.autoMiner && c.state === "idle") {
       const chosen = this.pickAutoMineResource(c);
       if (chosen) {
         releaseColonist(c);
@@ -1297,7 +1501,7 @@ class Planet {
       else for (const type in c.carrying) c.base.resources[type] = (c.base.resources[type] ?? 0) + c.carrying[type];
       c.carrying = leftover; c.capacity = COLONIST_CAPACITY - sumValues(leftover);
       if (Object.keys(leftover).length > 0) c.state = "idle";
-      else if (c.autoMine && unlockedTechs.autoMiner && c.role !== "soldier") {
+      else if (c.autoMine && unlockedTechs.autoMiner && !isCombatUnit) {
         const chosen = this.pickAutoMineResource(c);
         if (chosen) {
           releaseColonist(c);
@@ -1348,9 +1552,12 @@ class Planet {
     this.drawImageAt(obj.currentAngle ?? obj.angle, () => {
       if (type === "colonist") {
         ctx.fillStyle = obj.color ?? "#e9c46a";
-        ctx.beginPath(); ctx.arc(0, 0, obj.role === "soldier" || obj.faction === "enemy" ? 12 : 10, 0, TWO_PI); ctx.fill();
-        if (obj === this.selectedColonist) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); }
-        drawHealthBar(0, -22, 26, obj.hp, obj.maxHp);
+        if (obj.role === "tank") ctx.fillRect(-16, -12, 32, 20);
+        else {
+          ctx.beginPath(); ctx.arc(0, 0, obj.role === "soldier" || obj.faction === "enemy" ? 12 : 10, 0, TWO_PI); ctx.fill();
+        }
+        if (obj === this.selectedColonist) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(-18, -14, 36, 24); }
+        drawHealthBar(0, -24, 28, obj.hp, obj.maxHp);
       } else if (type === "resource") {
         ctx.fillStyle = resources_colors[obj.type] ?? "#ff00ff";
         ctx.fillRect(-8, -8, 16, 16);
@@ -1451,6 +1658,7 @@ function buildSpaceship() {
   notify("New combat/transport spaceship built!", "info");
 }
 function buildColonyShip() {
+  if (!hasTech("colony_ship")) { notify("Research Colony Ship in Tech Tree first"); return; }
   if (!selectedBase) return;
   const res = selectedBase.resources;
   if ((res.structium || 0) < 180 || (res.iron || 0) < 120 || (res.food || 0) < 40 || (res.water || 0) < 40) {
@@ -1470,6 +1678,7 @@ function buildColonyShip() {
   notify("Colony ship launched! Land on an unclaimed planet and deploy it.", "info");
 }
 function buildTradeShip() {
+  if (!hasTech("trade_ship")) { notify("Research Trade Ship in Tech Tree first"); return; }
   if (!selectedBase) return;
   const res = selectedBase.resources;
   if ((res.structium || 0) < 100 || (res.iron || 0) < 80 || (res.copper || 0) < 40) {
@@ -1499,20 +1708,38 @@ function repairSpaceship() {
 }
 function buildFactory(factoryClass) {
   if (!selectedBase) return;
-  const factory = new factoryClass(selectedBase), req = factory.requiredResources;
+  const factory = new factoryClass(selectedBase);
+  if (factory.type === "electronics_factory" && !hasTech("electronics_factory")) {
+    notify("Research Electronics Factory in Tech Tree first");
+    return;
+  }
+  if (factory.type === "orbital_relay" && !hasTech("orbital_relay")) {
+    notify("Research Orbital Relay in Tech Tree first");
+    return;
+  }
+  const req = factory.requiredResources;
   const missing = Object.entries(req).filter(([r, n]) => (selectedBase.resources[r] || 0) < n).map(([r, n]) => `${r} ${Math.floor(selectedBase.resources[r] || 0)}/${n}`);
   if (missing.length) { notify(`Missing: ${missing.join(", ")}`); return; }
   for (const r in req) selectedBase.resources[r] -= req[r];
   placeBuilding(getPlanetOf(selectedBase), selectedBase, { type: factory.type, factory });
 }
 function spawnSpecialist(type) {
+  if (type === "tank" && !hasTech("mech_tank")) { notify("Research Combat Mech Tank in Tech Tree first"); return; }
   if (!selectedBase) return;
   const planet = getPlanetOf(selectedBase);
   const housing = 5 * planet.buildings.filter(b => b.type === "hab").length + 10 * planet.buildings.filter(b => b.type === "base").length;
   const current = planet.colonists.filter(c => c.faction === "player" && c.base === selectedBase).length;
   if (current >= housing) { notify("No housing space left"); return; }
-  if ((selectedBase.resources.food || 0) < 10 || (selectedBase.resources.water || 0) < 5) { notify("Need 10 food, 5 water"); return; }
-  selectedBase.resources.food -= 10; selectedBase.resources.water -= 5;
+  const costFood = type === "tank" ? 20 : 10;
+  const costWater = type === "tank" ? 10 : 5;
+  const costStructium = type === "tank" ? 60 : 0;
+  if ((selectedBase.resources.food || 0) < costFood || (selectedBase.resources.water || 0) < costWater || (selectedBase.resources.structium || 0) < costStructium) {
+    notify(`Need ${costFood} food, ${costWater} water${costStructium ? `, ${costStructium} structium` : ""}`);
+    return;
+  }
+  selectedBase.resources.food -= costFood;
+  selectedBase.resources.water -= costWater;
+  if (costStructium) selectedBase.resources.structium -= costStructium;
   const c = planet.createColonist(selectedBase.spawn_angle, "player", type);
   if (type === "miner") c.miningSpeed = { iron: 2, copper: 2, structium: 2 };
   planet.colonists.push(c);
@@ -1569,21 +1796,28 @@ function showColonistPanel() {
 }
 function showBasePanel() {
   const factoryButtons = Object.entries(unlockedFactories).map(([key, cls]) => {
+    const locked = (key === "electronics_factory" && !hasTech("electronics_factory")) || (key === "orbital_relay" && !hasTech("orbital_relay"));
     const cost = Object.entries(new cls(null).requiredResources).map(([res, n]) => `${n} ${res}`).join(", ");
-    return `<button data-factory="${key}">Build ${prettyName(key)}</button> (${cost})<br>`;
+    const tag = locked ? " <em>[Tech]</em>" : "";
+    return `<button data-factory="${key}">Build ${prettyName(key)}</button>${tag} (${cost})<br>`;
   }).join("");
+  const colonyTag = hasTech("colony_ship") ? "" : " <em>[Tech]</em>";
+  const tradeTag = hasTech("trade_ship") ? "" : " <em>[Tech]</em>";
+  const tankTag = hasTech("mech_tank") ? "" : " <em>[Tech]</em>";
   uiPanel.innerHTML = `
     <strong>Base</strong> (HP: <span id="baseHp"></span>)<br>Resources:<ul id="baseResources"></ul>Colonists: <span id="baseColonists"></span><br>
     <strong>Units & Fleet:</strong><br>
     <button id="spawnSpecialist_miner">Miner</button> <button id="spawnSpecialist_soldier">Soldier</button> (10 food, 5 water)<br>
+    <button id="spawnSpecialist_tank">Mech Tank</button>${tankTag} (20 food, 10 water, 60 structium)<br>
     <button id="buildShip">Build Spaceship</button> (120 structium, 100 iron)<br>
-    <button id="buildTradeShip">Build Trade Ship</button> (100 structium, 80 iron, 40 copper)<br>
-    <button id="buildColonyShip">Build Colony Ship</button> (180 structium, 120 iron, 40 food, 40 water)<br>
+    <button id="buildTradeShip">Build Trade Ship</button>${tradeTag} (100 structium, 80 iron, 40 copper)<br>
+    <button id="buildColonyShip">Build Colony Ship</button>${colonyTag} (180 structium, 120 iron, 40 food, 40 water)<br>
     <strong>Buildings:</strong><br>
     <button id="buildHab">Habitation Module</button> (50 structium)<br>
     <button id="buildTurret">Defense Turret</button> (60 structium, 40 iron)<br>${factoryButtons}`;
   document.getElementById("spawnSpecialist_miner").onclick = () => spawnSpecialist("miner");
   document.getElementById("spawnSpecialist_soldier").onclick = () => spawnSpecialist("soldier");
+  document.getElementById("spawnSpecialist_tank").onclick = () => spawnSpecialist("tank");
   document.getElementById("buildShip").onclick = buildSpaceship;
   document.getElementById("buildTradeShip").onclick = buildTradeShip;
   document.getElementById("buildColonyShip").onclick = buildColonyShip;
@@ -1671,10 +1905,10 @@ function updatePanelDynamic() {
   if (type === "colonist") {
     setText("colonistRole", capitalize(ref.role)); setText("colonistHp", `${Math.ceil(ref.hp)}/${ref.maxHp}`);
     setText("colonistAtk", ref.attack); setText("colonistState", ref.state);
-    const canAutoMine = ref.role !== "soldier";
-    setDisplay("autoMineBox", canAutoMine && unlockedTechs.autoMiner ? "block" : "none");
-    setDisplay("autoMineLocked", canAutoMine && !unlockedTechs.autoMiner ? "block" : "none");
-    if (canAutoMine && unlockedTechs.autoMiner) {
+    const isCombat = ref.role === "soldier" || ref.role === "tank";
+    setDisplay("autoMineBox", !isCombat && unlockedTechs.autoMiner ? "block" : "none");
+    setDisplay("autoMineLocked", !isCombat && !unlockedTechs.autoMiner ? "block" : "none");
+    if (!isCombat && unlockedTechs.autoMiner) {
       setText("toggleAutoMineBtn", ref.autoMine ? "Auto-mine: ON" : "Auto-mine: OFF");
     }
     setHTML("colonistCarrying", resourceListHTML(ref.carrying));
@@ -1789,7 +2023,7 @@ function spawnEnemyRaid() {
 
   raidCount += 1;
   const tier = getEnemyTier();
-  const shipCount = Math.min(5, 1 + Math.floor((tier - 1) / 2));
+  const shipCount = Math.min(5, 1 + Math.floor((raidCount - 1) / 2) + Math.floor((tier - 1) / 2));
   const soldiersPerShip = Math.min(5, 2 + Math.floor(tier / 2));
 
   for (let s = 0; s < shipCount; s++) {
@@ -1829,6 +2063,10 @@ function update(dt) {
 
   const threat = getThreatLevel();
   const tier = getEnemyTier();
+  setText("globalScience", Math.floor(globalScience));
+  if (document.getElementById("techModal").style.display === "block") {
+    setText("modalScience", Math.floor(globalScience));
+  }
   setText("threatLevel", threat.toFixed(2));
   setText("enemyTier", tier);
   setText("raidNumber", raidCount + 1);
@@ -1847,7 +2085,7 @@ function update(dt) {
   for (const planet of planets) {
     planet.update(dt);
     for (const building of planet.buildings) {
-      if (building.factory) building.factory.process(building.factory.base.resources, dt, planet.lightAt(building.angle));
+      if (building.factory) building.factory.process(building.factory.base.resources, dt, planet.lightAt(building.angle), planet);
     }
   }
   for (const spaceship of [...spaceships]) spaceship.update(dt);
@@ -1879,7 +2117,10 @@ function frame(now) {
 function startGame(seedText, diffKey) {
   settings = DIFFICULTY[diffKey];
   rng = mulberry32(hashSeed(seedText));
+  globalScience = 0;
+  unlockedTechIds.clear();
   unlockedTechs.autoMiner = false;
+  unlockedTechs.hullPlating = false;
   clearSelection();
   gameTime = 0; raidCount = 0;
   nextRaidTime = settings.raidInterval;
@@ -1904,6 +2145,9 @@ function startGame(seedText, diffKey) {
   spaceships = [new Spaceship(home.center.x + 1.3 * home.baseRadius * Math.cos(angle), home.center.y + 1.3 * home.baseRadius * Math.sin(angle), 22, 100, 3, "player", 1, "combat")];
   document.getElementById("hud").textContent = `Seed: ${seedText} | ${settings.label}`;
 }
+
+document.getElementById("openTechBtn").onclick = () => toggleTechTreeModal(true);
+document.getElementById("closeTechBtn").onclick = () => toggleTechTreeModal(false);
 
 const seedInput = document.getElementById("seed");
 const randomSeed = () => Math['random']().toString(36).slice(2, 8);
