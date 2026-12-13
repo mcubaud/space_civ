@@ -424,12 +424,44 @@ const TECH_CATEGORIES = {
 };
 
 const TECH_TREE = {
+  mine: {
+    id: "mine",
+    name: "Mining Rig",
+    category: "building",
+    cost: 25,
+    requires: [],
+    description: "Unlocks Mines (rocky planets only) to extract metals.",
+  },
+  farm: {
+    id: "farm",
+    name: "Hydroponic Farm",
+    category: "building",
+    cost: 25,
+    requires: [],
+    description: "Unlocks Farms (jungle planets only) to produce food.",
+  },
+  structium_extractor: {
+    id: "structium_extractor",
+    name: "Structium Extractor",
+    category: "building",
+    cost: 35,
+    requires: ["mine"],
+    description: "Unlocks Structium Extractors on desert, lava, and rocky planets.",
+  },
+  water_extractor: {
+    id: "water_extractor",
+    name: "Water Extractor",
+    category: "building",
+    cost: 35,
+    requires: ["farm"],
+    description: "Unlocks Water Extractors on ice planets.",
+  },
   electronics_factory: {
     id: "electronics_factory",
     name: "Electronics Factory",
     category: "building",
     cost: 40,
-    requires: [],
+    requires: ["mine"],
     description: "Unlocks circuit manufacturing from gold and silicon.",
   },
   orbital_relay: {
@@ -1435,9 +1467,15 @@ class Orbital_relay extends Factory { constructor(base) { super('orbital_relay',
 
 const STRUCTIUM_PLANET_TYPES = new Set(["desert", "lava", "rocky"]);
 const WATER_PLANET_TYPES = new Set(["ice"]);
+const TECH_GATED_FACTORIES = new Set([
+  "mine", "farm", "structium_extractor", "water_extractor",
+  "electronics_factory", "orbital_relay",
+]);
 
 function canBuildFactoryOnPlanet(key, planet) {
   if (!planet) return false;
+  if (key === "mine") return planet.type === "rocky";
+  if (key === "farm") return planet.type === "jungle";
   if (key === "structium_extractor") return STRUCTIUM_PLANET_TYPES.has(planet.type);
   if (key === "water_extractor") return WATER_PLANET_TYPES.has(planet.type);
   return true;
@@ -1516,7 +1554,6 @@ class Planet {
   upgradeEnemyOutpost(targetTier) {
     const base = this.getBase("enemy");
     if (!base) return;
-    if (targetTier <= this.outpostTier && this.buildings.filter(b => b.faction === "enemy" && b.type === "turret").length >= targetTier + 1) return;
 
     this.outpostTier = Math.max(this.outpostTier, targetTier);
     base.tier = this.outpostTier;
@@ -1526,15 +1563,22 @@ class Planet {
     base.resources.gold = (base.resources.gold || 0) + 40 * this.outpostTier;
     base.resources.structium = (base.resources.structium || 0) + 70 * this.outpostTier;
 
-    const turretsToAdd = Math.min(2, Math.max(1, Math.floor(this.outpostTier / 2)));
-    for (let i = 0; i < turretsToAdd; i++) {
+    const turrets = this.buildings.filter(b => b.faction === "enemy" && b.type === "turret");
+    const addTurret = turrets.length === 0 || rng() < 0.5;
+
+    if (addTurret) {
       const side = (base.number_buildings % 2 === 0 ? 1 : -1) * (0.06 + base.number_buildings * 0.025);
       base.number_buildings += 1;
       const tHp = 750 + this.outpostTier * 200;
       this.buildings.push({
-        type: "turret", faction: "enemy", tier: this.outpostTier,
+        type: "turret", faction: "enemy", tier: 1,
         angle: normAngle(base.angle + side), hp: tHp, maxHp: tHp,
       });
+    } else {
+      const chosen = turrets[Math.floor(rng() * turrets.length)];
+      chosen.tier = (chosen.tier || 1) + 1;
+      chosen.maxHp = Math.round((chosen.maxHp || 800) * 1.35);
+      chosen.hp = chosen.maxHp;
     }
 
     const soldiersToAdd = 1 + Math.floor(this.outpostTier / 2);
@@ -2091,12 +2135,8 @@ function buildFactory(factoryClass) {
   if (!selectedBase) return;
   const planet = getPlanetOf(selectedBase);
   const factory = new factoryClass(selectedBase);
-  if (factory.type === "electronics_factory" && !hasTech("electronics_factory")) {
-    notify("Research Electronics Factory in Tech Tree first");
-    return;
-  }
-  if (factory.type === "orbital_relay" && !hasTech("orbital_relay")) {
-    notify("Research Orbital Relay in Tech Tree first");
+  if (TECH_GATED_FACTORIES.has(factory.type) && !hasTech(factory.type)) {
+    notify(`Research ${TECH_TREE[factory.type]?.name || prettyName(factory.type)} in Tech Tree first`);
     return;
   }
   if (!canBuildFactoryOnPlanet(factory.type, planet)) {
@@ -2184,8 +2224,7 @@ function showBasePanel() {
   const planet = selectedBase ? getPlanetOf(selectedBase) : null;
   const factoryButtons = Object.entries(unlockedFactories)
     .filter(([key]) => {
-      if (key === "electronics_factory" && !hasTech("electronics_factory")) return false;
-      if (key === "orbital_relay" && !hasTech("orbital_relay")) return false;
+      if (TECH_GATED_FACTORIES.has(key) && !hasTech(key)) return false;
       return canBuildFactoryOnPlanet(key, planet);
     })
     .map(([key, cls]) => {
@@ -2430,10 +2469,26 @@ function generateGalaxy(cfg) {
   return home;
 }
 
+function findNearestEnemyOutpost(targetPlanet) {
+  let best = null;
+  let bestDist = Infinity;
+  for (const p of planets) {
+    if (p === targetPlanet) continue;
+    if (!p.getBase("enemy")) continue;
+    const d = Math.hypot(p.center.x - targetPlanet.center.x, p.center.y - targetPlanet.center.y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
 function spawnEnemyRaid() {
   const playerPlanets = planets.filter(p => p.getBase("player"));
   if (!playerPlanets.length) return;
   const targetPlanet = playerPlanets[Math.floor(rng() * playerPlanets.length)];
+  const originOutpost = findNearestEnemyOutpost(targetPlanet);
 
   raidCount += 1;
   const tier = getEnemyTier();
@@ -2442,20 +2497,23 @@ function spawnEnemyRaid() {
 
   for (let s = 0; s < shipCount; s++) {
     const angle = rng() * TWO_PI + s * 0.25;
-    const dist = targetPlanet.baseRadius + 4500 + s * 350;
+    const baseCenter = originOutpost ? originOutpost.center : targetPlanet.center;
+    const dist = (originOutpost ? originOutpost.baseRadius + 900 : targetPlanet.baseRadius + 4500) + s * 350;
     const raider = new Spaceship(
-      targetPlanet.center.x + Math.cos(angle) * dist,
-      targetPlanet.center.y + Math.sin(angle) * dist,
+      baseCenter.x + Math.cos(angle) * dist,
+      baseCenter.y + Math.sin(angle) * dist,
       18 + tier * 0.8, 60, soldiersPerShip, "enemy", tier, "combat"
     );
     raider.aiState = "raid";
     raider.raidTargetPlanet = targetPlanet;
+    if (originOutpost) raider.homeAnchor = { x: originOutpost.center.x, y: originOutpost.center.y };
     for (let i = 0; i < soldiersPerShip; i++) {
       raider.colonists.push(targetPlanet.createColonist(0, "enemy", "soldier"));
     }
     spaceships.push(raider);
   }
-  notify(`WARNING: Raid #${raidCount} (Tier ${tier}) targeting ${targetPlanet.name} — ${shipCount} enemy ships incoming!`);
+  const sourceLabel = originOutpost ? originOutpost.name : "deep space";
+  notify(`WARNING: Raid #${raidCount} (Tier ${tier}) from ${sourceLabel} targeting ${targetPlanet.name} — ${shipCount} enemy ships incoming!`);
 }
 
 function escalateEnemyOutposts() {
