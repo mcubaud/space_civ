@@ -19,7 +19,7 @@
     }
     #uiPanel { top: 20px; left: 20px; display: none; max-height: 620px; overflow: auto; }
     #uiPanel ul { margin: 4px 0; padding-left: 20px; }
-    #uiPanel button, #techModal button, #playtestConsole button {
+    #uiPanel button, #techModal button, #playtestConsole button, #tradePanel button {
       margin: 2px 0;
       cursor: pointer;
       background: #2b3548;
@@ -28,7 +28,7 @@
       border-radius: 4px;
       padding: 4px 9px;
     }
-    #uiPanel button:hover, #techModal button:hover:not(:disabled), #playtestConsole button:hover { background: #3c4b66; }
+    #uiPanel button:hover, #techModal button:hover:not(:disabled), #playtestConsole button:hover, #tradePanel button:hover { background: #3c4b66; }
     #techModal button:disabled { opacity: 0.45; cursor: not-allowed; }
     #uiPanel button.deploy {
       background: #1f6f54;
@@ -37,6 +37,38 @@
     }
     #uiPanel button.deploy:hover { background: #278c6a; }
     #techTreePanel { top: 20px; right: 20px; font-size: 13px; }
+    #tradePanel {
+      display: none;
+      top: 155px;
+      right: 20px;
+      width: 390px;
+      max-height: 68vh;
+      overflow: auto;
+      z-index: 23;
+      background: rgba(16, 26, 38, 0.96);
+      border: 1px solid #38bdf8;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.65);
+    }
+    #tradePanel select {
+      background: #101722;
+      color: #fff;
+      border: 1px solid #4a5a78;
+      border-radius: 4px;
+      padding: 4px 6px;
+    }
+    .trade-row {
+      display: grid;
+      grid-template-columns: 1fr 76px 68px 66px;
+      gap: 5px;
+      align-items: center;
+      padding: 4px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      font-size: 12px;
+    }
+    .badge-import { color: #38bdf8; font-weight: bold; }
+    .badge-export { color: #34d399; font-weight: bold; }
+    .badge-neutral { color: #94a3b8; }
+    .locked-btn { background: #78350f !important; border-color: #f59e0b !important; color: #fde68a !important; }
     #playtestConsole {
       display: none;
       bottom: 20px;
@@ -101,13 +133,27 @@
 <div id="techTreePanel" class="panel">
   <strong>Controls & Threat</strong><br>
   • Left click: Select | Right click: Move / Attack<br>
-  • <b>T</b>: Tech Tree | <b>P</b>: Playtest | <b>S</b>: Ship | <b>I</b>: Idle | <b>C</b>: Center<br>
+  • <b>T</b>: Tech | <b>O</b>: Trade | <b>P</b>: Playtest | <b>S</b>: Ship | <b>I</b>: Idle | <b>C</b>: Center<br>
   • Global Science: <b id="globalScience">0</b>
     <button id="openTechBtn" style="padding:2px 6px;margin-left:4px">Tech Tree</button>
+    <button id="openTradeBtn" style="padding:2px 6px;margin-left:4px;border-color:#38bdf8">Trade</button>
     <button id="openPlaytestBtn" style="padding:2px 6px;margin-left:4px;border-color:#a855f7">Playtest</button><br>
   • Threat: <span id="threatLevel">1.0</span> (Tier <span id="enemyTier">1</span>)<br>
   • Next raid (#<span id="raidNumber">1</span>): <span id="raidTimer">--</span>s<br>
   • Outpost growth: <span id="outpostTimer">--</span>s
+</div>
+<div id="tradePanel" class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+    <strong style="color:#7dd3fc">Trade Panel (O)</strong>
+    <div>
+      <button id="recomputeTradeBtn" style="padding:2px 7px">Recalc</button>
+      <button id="closeTradeBtn" style="padding:2px 7px">X</button>
+    </div>
+  </div>
+  <label style="font-size:12px">Planet:</label><br>
+  <select id="tradePlanetSelect" style="width:100%;margin-bottom:6px"></select>
+  <div id="tradeSummary" style="font-size:11px;color:#cbd5e1;margin-bottom:6px"></div>
+  <div id="tradeResourceList"></div>
 </div>
 <div id="playtestConsole" class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
@@ -336,6 +382,7 @@ const resources_colors = {
   lava: "#f5544c", spice: "#d6b66b", uranium: "#99c491", neurocells: "#ff8aff",
   energy: "#ffee58", science: "#b388ff", electronic_circuits: "#26a69a"
 };
+const TRADEABLE_RESOURCES = Object.keys(resources_colors).filter(r => r !== "science");
 
 const buildingFallbackColors = {
   base: "#4a90d9", enemy_base: "#b71c1c", hab: "#8e7cc3", farm: "#6aa84f",
@@ -373,6 +420,7 @@ let selectedBase = null;
 let selectedBuilding = null;
 let selectedSpaceship = null;
 let lastUIState = { type: null, ref: null };
+let lastTradeCalcTime = 0;
 
 function resizeCanvas() {
   canvas.width = window.innerWidth;
@@ -411,6 +459,147 @@ function releaseColonist(c) {
     c.assignedFactory = null;
   }
   c.combatTarget = null;
+}
+
+// =====================================================================
+//  TRADE POLICY SYSTEM (IMPORT / EXPORT / LOCK)
+// =====================================================================
+function ensurePlanetTradePolicy(planet) {
+  if (!planet.tradePolicy) planet.tradePolicy = {};
+  for (const res of TRADEABLE_RESOURCES) {
+    if (!planet.tradePolicy[res]) {
+      planet.tradePolicy[res] = { mode: "neutral", locked: false };
+    }
+  }
+  return planet.tradePolicy;
+}
+
+function recomputeTradePolicies(notifyUser = false) {
+  const allBases = getAllPlayerBases();
+  if (!allBases.length) return;
+
+  const numBases = allBases.length;
+  const totals = {};
+  for (const res of TRADEABLE_RESOURCES) totals[res] = 0;
+
+  for (const { base } of allBases) {
+    for (const res of TRADEABLE_RESOURCES) {
+      totals[res] += Math.max(0, base.resources[res] || 0);
+    }
+  }
+
+  for (const { planet, base } of allBases) {
+    const policy = ensurePlanetTradePolicy(planet);
+    for (const res of TRADEABLE_RESOURCES) {
+      const entry = policy[res];
+      if (entry.locked) continue; // Respect manual lock!
+
+      const total = totals[res];
+      if (numBases < 2 || total < 15) {
+        entry.mode = "neutral";
+        continue;
+      }
+      const avg = total / numBases;
+      const localStock = base.resources[res] || 0;
+      if (localStock > avg * 1.25) entry.mode = "export";
+      else if (localStock < avg * 0.75) entry.mode = "import";
+      else entry.mode = "neutral";
+    }
+  }
+
+  if (notifyUser) notify("Trade policies recalculated (locked entries preserved).", "info");
+  if (document.getElementById("tradePanel").style.display === "block") renderTradePanel();
+}
+
+function toggleTradePanel(forceState = null) {
+  const panel = document.getElementById("tradePanel");
+  const next = forceState !== null ? forceState : (panel.style.display !== "block");
+  panel.style.display = next ? "block" : "none";
+  if (next) {
+    recomputeTradePolicies(false);
+    renderTradePanel();
+  }
+}
+
+function getSelectedTradeEntry() {
+  const allBases = getAllPlayerBases();
+  if (!allBases.length) return null;
+  const sel = document.getElementById("tradePlanetSelect");
+  const idx = sel ? parseInt(sel.value, 10) : 0;
+  return allBases[isNaN(idx) ? 0 : idx] || allBases[0];
+}
+
+function renderTradePanel() {
+  const allBases = getAllPlayerBases();
+  const sel = document.getElementById("tradePlanetSelect");
+  const listEl = document.getElementById("tradeResourceList");
+  const sumEl = document.getElementById("tradeSummary");
+  if (!sel || !listEl) return;
+
+  const sig = allBases.map(b => b.planet.name).join("|");
+  if (sel.dataset.sig !== sig) {
+    const prev = sel.value;
+    sel.innerHTML = allBases.length
+      ? allBases.map((b, i) => `<option value="${i}">${b.planet.name} (${b.planet.type})</option>`).join("")
+      : `<option value="">No player base</option>`;
+    sel.dataset.sig = sig;
+    if (prev && sel.querySelector(`option[value="${prev}"]`)) sel.value = prev;
+  }
+  if (selectedBase) {
+    const idx = allBases.findIndex(b => b.base === selectedBase);
+    if (idx !== -1 && sel.dataset.lastSelectedBase !== String(idx)) {
+      sel.value = String(idx);
+      sel.dataset.lastSelectedBase = String(idx);
+    }
+  }
+
+  const current = getSelectedTradeEntry();
+  if (!current) {
+    sumEl.textContent = "No colonized planet available.";
+    listEl.innerHTML = "";
+    return;
+  }
+
+  const policy = ensurePlanetTradePolicy(current.planet);
+  const exportsList = TRADEABLE_RESOURCES.filter(r => policy[r].mode === "export");
+  const importsList = TRADEABLE_RESOURCES.filter(r => policy[r].mode === "import");
+  sumEl.innerHTML = `
+    <span class="badge-export">Export (${exportsList.length})</span>: ${exportsList.join(", ") || "none"}<br>
+    <span class="badge-import">Import (${importsList.length})</span>: ${importsList.join(", ") || "none"}
+  `;
+
+  listEl.innerHTML = TRADEABLE_RESOURCES.map(res => {
+    const entry = policy[res];
+    const stock = Math.floor(current.base.resources[res] || 0);
+    const badgeClass = entry.mode === "export" ? "badge-export" : (entry.mode === "import" ? "badge-import" : "badge-neutral");
+    const nextModeLabel = entry.mode === "export" ? "→ Import" : (entry.mode === "import" ? "→ Neutral" : "→ Export");
+    return `
+      <div class="trade-row">
+        <div><strong>${prettyName(res)}</strong> <span style="color:#94a3b8">(${stock})</span></div>
+        <div class="${badgeClass}">${entry.mode.toUpperCase()}</div>
+        <button data-toggle-mode="${res}">${nextModeLabel}</button>
+        <button data-toggle-lock="${res}" class="${entry.locked ? "locked-btn" : ""}">${entry.locked ? "Locked" : "Lock"}</button>
+      </div>`;
+  }).join("");
+
+  listEl.querySelectorAll("[data-toggle-mode]").forEach(btn => {
+    btn.onclick = () => {
+      const res = btn.dataset.toggleMode;
+      const entry = ensurePlanetTradePolicy(current.planet)[res];
+      entry.mode = entry.mode === "export" ? "import" : (entry.mode === "import" ? "neutral" : "export");
+      entry.locked = true;
+      renderTradePanel();
+    };
+  });
+
+  listEl.querySelectorAll("[data-toggle-lock]").forEach(btn => {
+    btn.onclick = () => {
+      const res = btn.dataset.toggleLock;
+      const entry = ensurePlanetTradePolicy(current.planet)[res];
+      entry.locked = !entry.locked;
+      renderTradePanel();
+    };
+  });
 }
 
 // =====================================================================
@@ -602,11 +791,9 @@ function toggleTechTreeModal(forceState = null) {
 // =====================================================================
 //  PLAYTESTER CONSOLE
 // =====================================================================
-const PLAYTEST_RESOURCES = Object.keys(resources_colors).filter(r => r !== "science");
-
 function initPlaytestConsole() {
   const resSel = document.getElementById("ptResourceSelect");
-  resSel.innerHTML = PLAYTEST_RESOURCES.map(r => `<option value="${r}">${prettyName(r)}</option>`).join("");
+  resSel.innerHTML = TRADEABLE_RESOURCES.map(r => `<option value="${r}">${prettyName(r)}</option>`).join("");
   refreshPlaytestBases();
 }
 
@@ -654,7 +841,7 @@ function playtestAddResource(single = true) {
     target.base.resources[res] = Math.max(0, (target.base.resources[res] || 0) + amount);
     notify(`[Playtest] +${amount} ${res} -> ${target.planet.name}`, "info");
   } else {
-    for (const res of PLAYTEST_RESOURCES) {
+    for (const res of TRADEABLE_RESOURCES) {
       target.base.resources[res] = (target.base.resources[res] || 0) + 1000;
     }
     notify(`[Playtest] +1000 all resources -> ${target.planet.name}`, "info");
@@ -775,11 +962,14 @@ document.addEventListener("keydown", (e) => {
   switch (e.key) {
     case "Escape":
       if (document.getElementById("techModal").style.display === "block") toggleTechTreeModal(false);
+      else if (document.getElementById("tradePanel").style.display === "block") toggleTradePanel(false);
       else if (document.getElementById("playtestConsole").style.display === "block") togglePlaytestConsole(false);
       else clearSelection();
       break;
     case "t":
     case "T": toggleTechTreeModal(); break;
+    case "o":
+    case "O": toggleTradePanel(); break;
     case "p":
     case "P": togglePlaytestConsole(); break;
     case "c": {
@@ -882,6 +1072,7 @@ class Spaceship {
     planet.spawnBase(angle, "player", 1);
     const newBase = planet.getBase("player");
     newBase.resources = { ...this.resources };
+    ensurePlanetTradePolicy(planet);
 
     const embarked = [...this.colonists];
     this.colonists = [];
@@ -905,6 +1096,7 @@ class Spaceship {
     clearSelection();
     selectedBase = newBase;
     refreshPlaytestBases();
+    recomputeTradePolicies(false);
 
     spawnExplosion(this.x, this.y, 60, "#4ecdc4");
     notify(`Colony ship deployed as a new base on ${planet.name}!`, "info");
@@ -978,6 +1170,9 @@ class Spaceship {
       return;
     }
 
+    recomputeTradePolicies(false);
+
+    const currentPolicy = ensurePlanetTradePolicy(currentEntry.planet);
     const totalEmpire = {};
     for (const { base } of allBases) {
       for (const [res, amount] of Object.entries(base.resources)) {
@@ -987,33 +1182,37 @@ class Spaceship {
 
     const numBases = allBases.length;
     let bestTrade = null;
-    let bestScore = 0;
+    let bestScore = -Infinity;
 
-    for (const [res, total] of Object.entries(totalEmpire)) {
-      if (total < 15) continue;
-      const avg = total / numBases;
+    for (const res of TRADEABLE_RESOURCES) {
+      const localPolicy = currentPolicy[res];
+      if (localPolicy.mode !== "export") continue;
+
       const localStock = currentBase.resources[res] || 0;
-      const highThreshold = avg * 1.25;
-      const lowThreshold = avg * 0.75;
+      if (localStock < 5) continue;
 
-      if (localStock <= highThreshold) continue;
+      const total = totalEmpire[res] || 0;
+      const avg = total / numBases;
+      const surplus = localPolicy.locked
+        ? Math.max(0, localStock - 10)
+        : Math.max(0, localStock - avg * 0.9);
+      if (surplus < 5) continue;
 
       for (const other of allBases) {
         if (other.base === currentBase) continue;
+        const otherPolicy = ensurePlanetTradePolicy(other.planet)[res];
         const remoteStock = other.base.resources[res] || 0;
-        if (remoteStock < lowThreshold) {
-          const surplus = localStock - avg;
-          const deficit = avg - remoteStock;
-          const score = (surplus + deficit) / total;
-          if (score > bestScore) {
-            bestScore = score;
-            bestTrade = {
-              resource: res,
-              destPlanet: other.planet,
-              destBase: other.base,
-              amount: Math.min(this.capacity, Math.floor(surplus * 0.65), Math.floor(localStock - avg * 0.9))
-            };
-          }
+        const isImporter = otherPolicy.mode === "import";
+        if (!isImporter && !localPolicy.locked) continue;
+
+        const priorityBonus = (localPolicy.locked ? 2.5 : 0) + (otherPolicy.locked ? 2.5 : 0) + (isImporter ? 1.5 : 0);
+        const deficit = Math.max(5, avg - remoteStock);
+        const score = priorityBonus + (surplus + deficit) / Math.max(1, total);
+        const amount = Math.min(this.capacity, Math.floor(surplus * 0.65), Math.floor(localStock));
+
+        if (amount >= 5 && score > bestScore) {
+          bestScore = score;
+          bestTrade = { resource: res, destPlanet: other.planet, destBase: other.base, amount, locked: localPolicy.locked || otherPolicy.locked };
         }
       }
     }
@@ -1022,7 +1221,7 @@ class Spaceship {
       currentBase.resources[bestTrade.resource] -= bestTrade.amount;
       this.resources[bestTrade.resource] = bestTrade.amount;
       this.capacity -= bestTrade.amount;
-      this.tradeStatus = `Delivering ${bestTrade.amount} ${bestTrade.resource}`;
+      this.tradeStatus = `${bestTrade.locked ? "[PRIO] " : ""}Delivering ${bestTrade.amount} ${bestTrade.resource}`;
       this.takeOff();
       this.landOnPlanet(bestTrade.destPlanet, bestTrade.destBase.angle);
     } else {
@@ -1514,6 +1713,7 @@ class Planet {
     this.sunDir = 0;
     this.dayLength = 180 + rng() * 120;
     this.outpostTier = 1;
+    this.tradePolicy = {};
 
     this.freq1 = Math.max(1, Math.round(baseRadius / 100));
     this.freq2 = Math.max(1, Math.round(3 * baseRadius / 500));
@@ -1549,6 +1749,7 @@ class Planet {
       spawn_angle: angle - 100 / this.baseRadius,
       resources: faction === "player" ? {} : { iron: 120 * tier, gold: 60 * tier, structium: 100 * tier },
     });
+    if (faction === "player") ensurePlanetTradePolicy(this);
   }
 
   upgradeEnemyOutpost(targetTier) {
@@ -2024,7 +2225,7 @@ class Planet {
     for (const b of this.buildings) {
       if (b.faction !== "enemy" && Math.hypot(this.getSurfacePosition(b.angle).x - x, this.getSurfacePosition(b.angle).y - y) < 55) {
         clearSelection();
-        if (b.type === "base") { selectedBase = b; refreshPlaytestBases(); }
+        if (b.type === "base") { selectedBase = b; refreshPlaytestBases(); if (document.getElementById("tradePanel").style.display === "block") renderTradePanel(); }
         else selectedBuilding = b;
         return true;
       }
@@ -2247,6 +2448,7 @@ function showBasePanel() {
 
   uiPanel.innerHTML = `
     <strong>Base — ${planet ? `${planet.name} (${planet.type})` : ""}</strong> (HP: <span id="baseHp"></span>)<br>Resources:<ul id="baseResources"></ul>Colonists: <span id="baseColonists"></span><br>
+    <button id="openBaseTradeBtn" style="border-color:#38bdf8;margin-bottom:4px">Trade Policy (O)</button><br>
     <strong>Units & Fleet:</strong><br>
     <button id="spawnSpecialist_miner">Miner</button> <button id="spawnSpecialist_soldier">Soldier</button> (10 food, 5 water)<br>
     ${tankBtn}
@@ -2255,6 +2457,7 @@ function showBasePanel() {
     <strong>Buildings:</strong><br>
     <button id="buildHab">Habitation Module</button> (50 structium)<br>
     <button id="buildTurret">Defense Turret</button> (60 structium, 40 iron)<br>${factoryButtons}`;
+  document.getElementById("openBaseTradeBtn").onclick = () => toggleTradePanel(true);
   document.getElementById("spawnSpecialist_miner").onclick = () => spawnSpecialist("miner");
   document.getElementById("spawnSpecialist_soldier").onclick = () => spawnSpecialist("soldier");
   document.getElementById("spawnSpecialist_tank")?.addEventListener("click", () => spawnSpecialist("tank"));
@@ -2546,6 +2749,11 @@ function update(dt) {
   setText("raidTimer", Math.max(0, Math.ceil(nextRaidTime - gameTime)));
   setText("outpostTimer", Math.max(0, Math.ceil(nextOutpostGrowthTime - gameTime)));
 
+  if (gameTime - lastTradeCalcTime >= 10) {
+    lastTradeCalcTime = gameTime;
+    recomputeTradePolicies(false);
+  }
+
   if (gameTime >= nextOutpostGrowthTime) {
     escalateEnemyOutposts();
     nextOutpostGrowthTime = gameTime + settings.outpostGrowthInterval;
@@ -2596,7 +2804,7 @@ function startGame(seedText, diffKey) {
   unlockedTechs.autoMiner = false;
   unlockedTechs.hullPlating = false;
   clearSelection();
-  gameTime = 0; raidCount = 0;
+  gameTime = 0; raidCount = 0; lastTradeCalcTime = 0;
   nextRaidTime = settings.raidInterval;
   nextOutpostGrowthTime = settings.outpostGrowthInterval;
   planets = []; spaceships = []; stars = []; projectiles = [];
@@ -2618,11 +2826,16 @@ function startGame(seedText, diffKey) {
   centerOn(pos.x, pos.y);
   spaceships = [new Spaceship(home.center.x + 1.3 * home.baseRadius * Math.cos(angle), home.center.y + 1.3 * home.baseRadius * Math.sin(angle), 22, 100, 3, "player", 1, "combat")];
   initPlaytestConsole();
+  recomputeTradePolicies(false);
   document.getElementById("hud").textContent = `Seed: ${seedText} | ${settings.label}`;
 }
 
 document.getElementById("openTechBtn").onclick = () => toggleTechTreeModal(true);
 document.getElementById("closeTechBtn").onclick = () => toggleTechTreeModal(false);
+document.getElementById("openTradeBtn").onclick = () => toggleTradePanel(true);
+document.getElementById("closeTradeBtn").onclick = () => toggleTradePanel(false);
+document.getElementById("recomputeTradeBtn").onclick = () => recomputeTradePolicies(true);
+document.getElementById("tradePlanetSelect").onchange = () => renderTradePanel();
 document.getElementById("openPlaytestBtn").onclick = () => togglePlaytestConsole(true);
 document.getElementById("closePlaytestBtn").onclick = () => togglePlaytestConsole(false);
 document.getElementById("ptAddSingleBtn").onclick = () => playtestAddResource(true);
