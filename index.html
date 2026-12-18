@@ -645,7 +645,51 @@ function releaseColonist(c) {
 // =====================================================================
 //  JUMP GATES & GRAPH PATHFINDING
 // =====================================================================
-const GATE_COST_TEMPLATE = { structium: 180, iron: 140, electronic_circuits: 60 };
+const GATE_SIDE_COST = { structium: 90, iron: 70, electronic_circuits: 30 };
+
+function createGateSide(x, y) {
+  return {
+    x,
+    y,
+    req: { ...GATE_SIDE_COST },
+    delivered: { structium: 0, iron: 0, electronic_circuits: 0 },
+  };
+}
+
+function getGateSideProgress(side) {
+  let need = 0;
+  let got = 0;
+  for (const [res, amt] of Object.entries(side.req)) {
+    need += amt;
+    got += Math.min(amt, side.delivered[res] || 0);
+  }
+  return need > 0 ? got / need : 1;
+}
+
+function getGateSideMissing(side) {
+  const miss = {};
+  for (const [res, amt] of Object.entries(side.req)) {
+    const rem = Math.max(0, amt - (side.delivered[res] || 0));
+    if (rem > EPS) {
+      miss[res] = rem;
+    }
+  }
+  return miss;
+}
+
+function getGateProgress(link) {
+  return (getGateSideProgress(link.sideA) + getGateSideProgress(link.sideB)) / 2;
+}
+
+function getGateMissingResources(link) {
+  const miss = {};
+  for (const side of [link.sideA, link.sideB]) {
+    for (const [res, rem] of Object.entries(getGateSideMissing(side))) {
+      miss[res] = (miss[res] || 0) + rem;
+    }
+  }
+  return miss;
+}
 
 function buildJumpGateLinks() {
   jumpGateLinks = [];
@@ -679,40 +723,36 @@ function buildJumpGateLinks() {
       const uy = dy / dist;
       const offsetA = sysA.maxOrbit + 4500;
       const offsetB = sysB.maxOrbit + 4500;
+      const sideA = createGateSide(sysA.x + ux * offsetA, sysA.y + uy * offsetA);
+      const sideB = createGateSide(sysB.x - ux * offsetB, sysB.y - uy * offsetB);
+
+      // Volutes aléatoires partagées en miroir entre A et B
+      const wisps = [];
+      for (let w = 0; w < 6; w++) {
+        wisps.push({
+          angle: (w / 6) * TWO_PI + (rng() - 0.5) * 0.4,
+          dist: 0.35 + rng() * 0.65,
+          radius: 0.25 + rng() * 0.35,
+          curve: (rng() - 0.5) * 1.4,
+        });
+      }
+
       jumpGateLinks.push({
         id: `gate_${minI}_${maxI}`,
         sysA: minI,
         sysB: maxI,
-        anchorA: { x: sysA.x + ux * offsetA, y: sysA.y + uy * offsetA },
-        anchorB: { x: sysB.x - ux * offsetB, y: sysB.y - uy * offsetB },
+        sideA,
+        sideB,
+        anchorA: { x: sideA.x, y: sideA.y },
+        anchorB: { x: sideB.x, y: sideB.y },
+        angleAB: Math.atan2(dy, dx),
+        wisps,
+        pulses: [], // effets de traversée sur le lien
         state: "unbuilt", // unbuilt | building | ready
-        req: { ...GATE_COST_TEMPLATE },
-        delivered: { structium: 0, iron: 0, electronic_circuits: 0 },
         priority: true,
       });
     }
   }
-}
-
-function getGateProgress(link) {
-  let need = 0;
-  let got = 0;
-  for (const [res, amt] of Object.entries(link.req)) {
-    need += amt;
-    got += Math.min(amt, link.delivered[res] || 0);
-  }
-  return need > 0 ? got / need : 1;
-}
-
-function getGateMissingResources(link) {
-  const miss = {};
-  for (const [res, amt] of Object.entries(link.req)) {
-    const rem = Math.max(0, amt - (link.delivered[res] || 0));
-    if (rem > EPS) {
-      miss[res] = rem;
-    }
-  }
-  return miss;
 }
 
 function startOrSelectGate(link) {
@@ -723,7 +763,7 @@ function startOrSelectGate(link) {
     } else {
       link.state = "building";
       notify(
-        `Jump Gate construction started (${starSystems[link.sysA].name} ↔ ${starSystems[link.sysB].name}). Trade ships will deliver circuits & alloys!`,
+        `Jump Gate construction started (${starSystems[link.sysA].name} ↔ ${starSystems[link.sysB].name}). Trade ships will deliver both sides independently!`,
         "info"
       );
     }
@@ -739,20 +779,21 @@ function renderGatePanel() {
     return;
   }
   const l = selectedGateLink;
-  const pct = Math.round(getGateProgress(l) * 100);
-  const miss = getGateMissingResources(l);
-  const missText = Object.entries(miss)
-    .map(([r, v]) => `${prettyName(r)}: ${Math.ceil(v)}`)
-    .join(", ") || "Complete";
+  const pctA = Math.round(getGateSideProgress(l.sideA) * 100);
+  const pctB = Math.round(getGateSideProgress(l.sideB) * 100);
+  const missA = Object.entries(getGateSideMissing(l.sideA))
+    .map(([r, v]) => `${prettyName(r)}: ${Math.ceil(v)}`).join(", ") || "Complete";
+  const missB = Object.entries(getGateSideMissing(l.sideB))
+    .map(([r, v]) => `${prettyName(r)}: ${Math.ceil(v)}`).join(", ") || "Complete";
 
   content.innerHTML = `
     <div><b>${starSystems[l.sysA].name}</b> ↔ <b>${starSystems[l.sysB].name}</b></div>
-    <div>Status: <b>${l.state.toUpperCase()}</b> (${pct}%)</div>
-    <div style="margin-top:4px">Remaining: ${missText}</div>
+    <div>Status: <b>${l.state.toUpperCase()}</b></div>
+    <div style="margin-top:4px"><b>${starSystems[l.sysA].name}</b> (${pctA}%): ${missA}</div>
+    <div style="margin-top:2px"><b>${starSystems[l.sysB].name}</b> (${pctB}%): ${missB}</div>
     <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
       ${l.state === "unbuilt" ? `<button id="gateStartBtn">Start Construction</button>` : ""}
       ${l.state === "building" ? `<button id="gatePrioBtn">${l.priority ? "Priority: ON" : "Priority: OFF"}</button>` : ""}
-      <button id="gateManualDeliverBtn">Send 20 Local Res</button>
     </div>`;
   panel.style.display = "block";
 
@@ -766,35 +807,6 @@ function renderGatePanel() {
   });
   document.getElementById("gatePrioBtn")?.addEventListener("click", () => {
     l.priority = !l.priority;
-    renderGatePanel();
-  });
-  document.getElementById("gateManualDeliverBtn")?.addEventListener("click", () => {
-    const bases = getAllPlayerBases();
-    if (!bases.length) {
-      return;
-    }
-    const base = bases[0].base;
-    let moved = 0;
-    for (const r of Object.keys(l.req)) {
-      const rem = l.req[r] - (l.delivered[r] || 0);
-      if (rem <= 0) {
-        continue;
-      }
-      const take = Math.min(20, rem, Math.floor(base.resources[r] || 0));
-      if (take > 0) {
-        base.resources[r] -= take;
-        l.delivered[r] = (l.delivered[r] || 0) + take;
-        moved += take;
-      }
-    }
-    if (getGateProgress(l) >= 1 - EPS) {
-      l.state = "ready";
-      notify("Jump Gate online!", "info");
-    } else if (moved > 0) {
-      notify(`Delivered ${moved} resources to Jump Gate`, "info");
-    } else {
-      notify("No required resources on first base");
-    }
     renderGatePanel();
   });
 }
@@ -1906,24 +1918,37 @@ class Spaceship {
     this.refuelFromPlanet(currentEntry.planet);
 
     const prioGates = jumpGateLinks.filter(l => l.state === "building" && l.priority);
+    let bestGateJob = null;
+    let bestGateDist = Infinity;
     for (const g of prioGates) {
-      const miss = getGateMissingResources(g);
-      for (const [res, needed] of Object.entries(miss)) {
-        const avail = Math.floor(currentBase.resources[res] || 0);
-        if (avail >= 5) {
-          const amt = Math.min(this.capacity, Math.floor(needed), avail);
-          currentBase.resources[res] -= amt;
-          this.resources[res] = amt;
-          this.capacity -= amt;
-          this.gateDeliveryTarget = g;
-          const anchor = Math.hypot(g.anchorA.x - this.x, g.anchorA.y - this.y) <
-            Math.hypot(g.anchorB.x - this.x, g.anchorB.y - this.y) ? g.anchorA : g.anchorB;
-          this.tradeStatus = `Gate haul: ${amt} ${res}`;
-          this.takeOff();
-          this.setDestination(anchor.x, anchor.y);
-          return;
+      for (const sideKey of ["sideA", "sideB"]) {
+        const side = g[sideKey];
+        const miss = getGateSideMissing(side);
+        for (const [res, needed] of Object.entries(miss)) {
+          const avail = Math.floor(currentBase.resources[res] || 0);
+          if (avail < 5) {
+            continue;
+          }
+          const d = Math.hypot(side.x - this.x, side.y - this.y);
+          if (d < bestGateDist) {
+            bestGateDist = d;
+            bestGateJob = { link: g, sideKey, side, res, amt: Math.min(this.capacity, Math.floor(needed), avail) };
+          }
         }
       }
+    }
+    if (bestGateJob) {
+      currentBase.resources[bestGateJob.res] -= bestGateJob.amt;
+      this.resources[bestGateJob.res] = bestGateJob.amt;
+      this.capacity -= bestGateJob.amt;
+      this.gateDeliveryTarget = { link: bestGateJob.link, sideKey: bestGateJob.sideKey };
+      const label = bestGateJob.sideKey === "sideA"
+        ? starSystems[bestGateJob.link.sysA].name
+        : starSystems[bestGateJob.link.sysB].name;
+      this.tradeStatus = `Gate haul (${label}): ${bestGateJob.amt} ${bestGateJob.res}`;
+      this.takeOff();
+      this.setDestination(bestGateJob.side.x, bestGateJob.side.y);
+      return;
     }
 
     if (allBases.length < 2) {
@@ -2336,6 +2361,9 @@ class Spaceship {
           const g = next.viaGate;
           const dest = Math.hypot(this.x - g.anchorA.x, this.y - g.anchorA.y) <
             Math.hypot(this.x - g.anchorB.x, this.y - g.anchorB.y) ? g.anchorB : g.anchorA;
+          const fromA = Math.hypot(this.x - g.anchorA.x, this.y - g.anchorA.y) <
+          Math.hypot(this.x - g.anchorB.x, this.y - g.anchorB.y);
+          g.pulses.push({ t: 0, dir: fromA ? 1 : -1 });
           this.x = dest.x;
           this.y = dest.y;
           spawnExplosion(this.x, this.y, 55, "#60a5fa");
@@ -2345,6 +2373,42 @@ class Spaceship {
         return;
       }
       this.moving = false;
+      if (this.gateDeliveryTarget) {
+        const { link, sideKey } = this.gateDeliveryTarget;
+        const side = link[sideKey];
+        for (const [resType, qty] of Object.entries(this.resources)) {
+          if (qty <= EPS || !side.req[resType]) {
+            continue;
+          }
+          const need = Math.max(0, side.req[resType] - (side.delivered[resType] || 0));
+          const put = Math.min(qty, need);
+          side.delivered[resType] = (side.delivered[resType] || 0) + put;
+          this.resources[resType] = qty - put;
+          if (this.resources[resType] <= EPS) {
+            delete this.resources[resType];
+          }
+        }
+        this.capacity = this.max_capacity - sumValues(this.resources);
+        if (getGateSideProgress(link.sideA) >= 1 - EPS && getGateSideProgress(link.sideB) >= 1 - EPS) {
+          link.state = "ready";
+          notify(`Jump Gate online: ${starSystems[link.sysA].name} ↔ ${starSystems[link.sysB].name}!`, "info");
+        }
+        this.gateDeliveryTarget = null;
+        if (selectedGateLink === link) {
+          renderGatePanel();
+        }
+        // Retour automatique à la base alliée la plus proche
+        const bases = getAllPlayerBases();
+        if (bases.length > 0) {
+          bases.sort((u, v) =>
+            Math.hypot(u.planet.center.x - this.x, u.planet.center.y - this.y) -
+            Math.hypot(v.planet.center.x - this.x, v.planet.center.y - this.y)
+          );
+          this.tradeStatus = "Returning from gate delivery";
+          this.landOnPlanet(bases[0].planet, bases[0].base.angle);
+        }
+        return;
+      }
       if (this.finalLandPlanet) {
         this.landedPlanet = this.finalLandPlanet;
         this.angle = this.finalLandAngle;
@@ -4266,40 +4330,157 @@ function generateGalaxy(cfg) {
   return home;
 }
 
+function getGateSprite(state, progress) {
+  if (state === "ready") {
+    const entry = loadSprite("jump_gate_ready.png");
+    return entry.ok ? entry.img : null;
+  }
+  if (state === "building") {
+    const stage = progress >= 0.67 ? 3 : (progress >= 0.34 ? 2 : 1);
+    const entry = loadSprite(`jump_gate_${stage}.png`);
+    return entry.ok ? entry.img : null;
+  }
+  const entry = loadSprite("jump_gate_0.png");
+  return entry.ok ? entry.img : null;
+}
+
+function drawNebulaAnchor(x, y, angle, wisps, radius, color, mirror = false) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  if (mirror) {
+    ctx.scale(-1, 1);
+  }
+  for (const w of wisps) {
+    const wx = Math.cos(w.angle) * radius * w.dist;
+    const wy = Math.sin(w.angle) * radius * w.dist;
+    const wr = radius * w.radius;
+    const grad = ctx.createRadialGradient(wx, wy, 0, wx, wy, wr);
+    grad.addColorStop(0, color);
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(wx, wy, wr, 0, TWO_PI);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawJumpGates() {
+  const now = gameTime;
   for (const l of jumpGateLinks) {
     const isReady = l.state === "ready";
     const isBuilding = l.state === "building";
     if (!isReady && !isBuilding && !unlockedTechs.jumpGate) {
       continue;
     }
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(l.anchorA.x, l.anchorA.y);
-    ctx.lineTo(l.anchorB.x, l.anchorB.y);
-    ctx.setLineDash(isReady ? [] : [2400, 1800]);
-    ctx.lineWidth = Math.max(2, 160 / Math.max(40, zoom));
-    ctx.strokeStyle = isReady
-      ? "rgba(96, 165, 250, 0.75)"
-      : (isBuilding ? "rgba(250, 204, 21, 0.45)" : "rgba(148, 163, 184, 0.25)");
-    ctx.stroke();
-    ctx.setLineDash([]);
 
-    const r = Math.max(900, 240 / Math.max(0.08, zoom));
-    for (const pt of [l.anchorA, l.anchorB]) {
-      ctx.fillStyle = isReady ? "#3b82f6" : (isBuilding ? "#f59e0b" : "#64748b");
+    const ax = l.sideA.x;
+    const ay = l.sideA.y;
+    const bx = l.sideB.x;
+    const by = l.sideB.y;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+
+    // 1) Lien voluteux entre les deux côtés
+    ctx.save();
+    if (isReady) {
+      const steps = 28;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, r, 0, TWO_PI);
-      ctx.fill();
-      if (selectedGateLink === l) {
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = r * 0.2;
-        ctx.stroke();
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const env = Math.sin(u * Math.PI);
+        const wave = Math.sin(u * 10 - now * 2.2) * 1800 * env + Math.sin(u * 23 + now * 1.3) * 650 * env;
+        const px = ax + dx * u + nx * wave;
+        const py = ay + dy * u + ny * wave;
+        if (i === 0) {
+          ctx.moveTo(px, py);
+        } else {
+          ctx.lineTo(px, py);
+        }
       }
+      ctx.lineWidth = Math.max(2, 220 / Math.max(40, zoom));
+      ctx.strokeStyle = "rgba(96, 165, 250, 0.72)";
+      ctx.stroke();
+
+      // Halo externe
+      ctx.lineWidth = Math.max(5, 650 / Math.max(40, zoom));
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.18)";
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.setLineDash([2400, 1800]);
+      ctx.lineWidth = Math.max(2, 140 / Math.max(40, zoom));
+      ctx.strokeStyle = isBuilding ? "rgba(250, 204, 21, 0.45)" : "rgba(148, 163, 184, 0.25)";
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 2) Effets d'onde quand un vaisseau traverse le portail
+    for (let i = l.pulses.length - 1; i >= 0; i--) {
+      const p = l.pulses[i];
+      p.t += 0.025;
+      if (p.t >= 1) {
+        l.pulses.splice(i, 1);
+        continue;
+      }
+      const u = p.dir === 1 ? p.t : 1 - p.t;
+      const px = ax + dx * u;
+      const py = ay + dy * u;
+      const pr = Math.max(1400, 420 / Math.max(0.08, zoom));
+      const grad = ctx.createRadialGradient(px, py, 0, px, py, pr);
+      grad.addColorStop(0, "rgba(255,255,255,0.95)");
+      grad.addColorStop(0.4, "rgba(56,189,248,0.65)");
+      grad.addColorStop(1, "rgba(56,189,248,0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, TWO_PI);
+      ctx.fill();
     }
     ctx.restore();
+
+    // 3) Les deux côtés (nébuleuse en miroir + sprite si disponible)
+    const r = Math.max(1400, 320 / Math.max(0.08, zoom));
+    const nebColor = isReady
+      ? "rgba(56, 189, 248, 0.42)"
+      : (isBuilding ? "rgba(250, 204, 21, 0.35)" : "rgba(167, 139, 250, 0.32)");
+
+    const sides = [
+      { side: l.sideA, mirror: false, angle: l.angleAB },
+      { side: l.sideB, mirror: true, angle: l.angleAB },
+    ];
+    for (const s of sides) {
+      const prog = getGateSideProgress(s.side);
+      const sprite = getGateSprite(l.state, prog);
+      drawNebulaAnchor(s.side.x, s.side.y, s.angle, l.wisps, r * 1.45, nebColor, s.mirror);
+      if (sprite) {
+        ctx.save();
+        ctx.translate(s.side.x, s.side.y);
+        ctx.rotate(s.angle);
+        if (s.mirror) {
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(sprite, -r, -r, r * 2, r * 2);
+        ctx.restore();
+      }
+      if (selectedGateLink === l) {
+        ctx.save();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = Math.max(2, r * 0.08);
+        ctx.beginPath();
+        ctx.arc(s.side.x, s.side.y, r * 1.1, 0, TWO_PI);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
   }
 }
+
 
 function findNearestEnemyOutpost(targetPlanet) {
   let best = null;
