@@ -2359,13 +2359,13 @@ class Spaceship {
         const next = this.waypoints.shift();
         if (next.viaGate) {
           const g = next.viaGate;
-          const dest = Math.hypot(this.x - g.anchorA.x, this.y - g.anchorA.y) <
-            Math.hypot(this.x - g.anchorB.x, this.y - g.anchorB.y) ? g.anchorB : g.anchorA;
+          const distA = Math.hypot(this.x - g.anchorA.x, this.y - g.anchorA.y);
+          const distB = Math.hypot(this.x - g.anchorB.x, this.y - g.anchorB.y);
+          const fromA = distA <= distB;
+          const dest = fromA ? g.anchorB : g.anchorA;
+          g.pulses.push({ t: 0, fromSide: fromA ? "A" : "B" });
           this.x = dest.x;
           this.y = dest.y;
-          const fromA = Math.hypot(this.x - g.anchorA.x, this.y - g.anchorA.y) <
-          Math.hypot(this.x - g.anchorB.x, this.y - g.anchorB.y);
-          g.pulses.push({ t: 0, dir: fromA ? 1 : -1 });
           spawnExplosion(this.x, this.y, 55, "#60a5fa");
         }
         this.targetX = next.x;
@@ -4331,6 +4331,7 @@ function generateGalaxy(cfg) {
 }
 
 function getGateSprite(state, sideProgress) {
+  
   if (state === "ready" && sideProgress >= 1 - EPS) {
     const entry = loadSprite("jump_gate_ready.png");
     return entry.ok ? entry.img : null;
@@ -4349,6 +4350,94 @@ function getGateSprite(state, sideProgress) {
   }
   const entry = loadSprite("jump_gate_0.png");
   return entry.ok ? entry.img : null;
+}
+
+function createGateNebulaCanvas(link) {
+  const size = 512;
+  const off = document.createElement("canvas");
+  off.width = size;
+  off.height = size;
+  const octx = off.getContext("2d");
+  const rand = mulberry32(hashSeed(link.id));
+
+  const palettes = [
+    ["rgba(56, 189, 248, 0.45)", "rgba(99, 102, 241, 0.32)", "rgba(245, 158, 11, 0.22)"],
+    ["rgba(236, 72, 153, 0.42)", "rgba(139, 92, 246, 0.34)", "rgba(56, 189, 248, 0.22)"],
+    ["rgba(45, 212, 191, 0.42)", "rgba(16, 185, 129, 0.28)", "rgba(251, 191, 36, 0.24)"],
+    ["rgba(251, 146, 60, 0.42)", "rgba(239, 68, 68, 0.28)", "rgba(168, 85, 247, 0.22)"],
+  ];
+  const pal = palettes[Math.floor(rand() * palettes.length)];
+  const cx = size / 2;
+  const cy = size / 2;
+
+  octx.save();
+  octx.globalCompositeOperation = "lighter";
+
+  // Nuages de base (forme asymétrique orientée vers +X pour le miroir)
+  const cloudCount = 18 + Math.floor(rand() * 10);
+  for (let i = 0; i < cloudCount; i++) {
+    const angle = (rand() - 0.5) * Math.PI * 1.5;
+    const dist = rand() * size * 0.28;
+    const x = cx + Math.cos(angle) * dist + size * 0.05;
+    const y = cy + Math.sin(angle) * dist;
+    const rad = size * (0.12 + rand() * 0.22);
+    const col = pal[i % pal.length];
+
+    const grad = octx.createRadialGradient(x, y, rad * 0.05, x, y, rad);
+    grad.addColorStop(0, col);
+    grad.addColorStop(0.55, col.replace(/0\.\d+\)$/, "0.12)"));
+    grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    octx.fillStyle = grad;
+    octx.beginPath();
+    octx.arc(x, y, rad, 0, TWO_PI);
+    octx.fill();
+  }
+
+  // Volutes / filaments courbés en spirale
+  const filamentCount = 10 + Math.floor(rand() * 7);
+  for (let f = 0; f < filamentCount; f++) {
+    const startAngle = (rand() - 0.5) * Math.PI * 1.2;
+    const startR = size * (0.06 + rand() * 0.14);
+    let px = cx + Math.cos(startAngle) * startR;
+    let py = cy + Math.sin(startAngle) * startR;
+    let dir = startAngle + (rand() - 0.5) * 1.1;
+    const twist = (rand() < 0.5 ? -1 : 1) * (0.12 + rand() * 0.22);
+    const steps = 18;
+
+    octx.beginPath();
+    octx.moveTo(px, py);
+    for (let s = 0; s < steps; s++) {
+      dir += twist + (rand() - 0.5) * 0.25;
+      const seg = size * (0.018 + rand() * 0.025);
+      px += Math.cos(dir) * seg;
+      py += Math.sin(dir) * seg;
+      octx.lineTo(px, py);
+    }
+    octx.strokeStyle = pal[f % pal.length];
+    octx.lineWidth = 2 + rand() * 7;
+    octx.lineCap = "round";
+    octx.globalAlpha = 0.25 + rand() * 0.35;
+    octx.stroke();
+  }
+
+  // Masque radial doux pour éviter toute coupure carrée sur les bords
+  octx.globalCompositeOperation = "destination-in";
+  const mask = octx.createRadialGradient(cx, cy, size * 0.08, cx, cy, size * 0.49);
+  mask.addColorStop(0, "rgba(0, 0, 0, 1)");
+  mask.addColorStop(0.65, "rgba(0, 0, 0, 0.72)");
+  mask.addColorStop(1, "rgba(0, 0, 0, 0)");
+  octx.fillStyle = mask;
+  octx.fillRect(0, 0, size, size);
+
+  octx.restore();
+  return off;
+}
+
+function getGateNebula(link) {
+  if (!gateNebulaCache.has(link.id)) {
+    gateNebulaCache.set(link.id, createGateNebulaCanvas(link));
+  }
+  return gateNebulaCache.get(link.id);
 }
 
 function drawNebulaAnchor(x, y, angle, wisps, radius, color, mirror = false) {
@@ -4372,6 +4461,8 @@ function drawNebulaAnchor(x, y, angle, wisps, radius, color, mirror = false) {
   }
   ctx.restore();
 }
+
+const gateNebulaCache = new Map();
 
 function drawJumpGates() {
   const now = gameTime;
@@ -4443,9 +4534,27 @@ function drawJumpGates() {
         l.pulses.splice(i, 1);
         continue;
       }
-      const u = p.dir === 1 ? p.t : 1 - p.t;
+      const dirSign = p.fromSide === "B" ? -1 : 1;
+      const u = p.fromSide === "B" ? 1 - p.t : p.t;
+      const tailU = Math.max(0, Math.min(1, u - dirSign * 0.14));
       const px = ax + dx * u;
       const py = ay + dy * u;
+      const tx = ax + dx * tailU;
+      const ty = ay + dy * tailU;
+
+      // Traînée orientée dans le sens réel de traversée
+      const trailGrad = ctx.createLinearGradient(tx, ty, px, py);
+      trailGrad.addColorStop(0, "rgba(56, 189, 248, 0)");
+      trailGrad.addColorStop(0.7, "rgba(56, 189, 248, 0.75)");
+      trailGrad.addColorStop(1, "rgba(255, 255, 255, 0.98)");
+      ctx.strokeStyle = trailGrad;
+      ctx.lineWidth = Math.max(18, 900 / Math.max(25, zoom));
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+
       const pr = Math.max(2200, 750 / Math.max(0.06, zoom));
       const grad = ctx.createRadialGradient(px, py, 0, px, py, pr);
       grad.addColorStop(0, "rgba(255,255,255,0.98)");
@@ -4467,10 +4576,17 @@ function drawJumpGates() {
     for (const s of sides) {
       const prog = getGateSideProgress(s.side);
       const sideReady = isReady && prog >= 1 - EPS;
-      const nebColor = sideReady
-        ? "rgba(56, 189, 248, 0.28)"
-        : (prog > 0 || isBuilding ? "rgba(250, 204, 21, 0.22)" : "rgba(148, 163, 184, 0.16)");
-      drawNebulaAnchor(s.side.x, s.side.y, s.angle, l.wisps, r * 1.35, nebColor, s.mirror);
+      const nebCanvas = getGateNebula(l);
+      ctx.save();
+      ctx.translate(s.side.x, s.side.y);
+      ctx.rotate(s.angle);
+      if (s.mirror) {
+        ctx.scale(-1, 1);
+      }
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = sideReady ? 0.85 : (prog > 0 || isBuilding ? 0.62 : 0.42);
+      ctx.drawImage(nebCanvas, -r * 2.4, -r * 2.4, r * 4.8, r * 4.8);
+      ctx.restore();
 
       const sprite = getGateSprite(l.state, prog);
       if (sprite) {
@@ -4676,6 +4792,7 @@ function startGame(seedText, diffKey) {
   lastTradeCalcTime = 0;
   nextRaidTime = settings.raidInterval;
   nextOutpostGrowthTime = settings.outpostGrowthInterval;
+  gateNebulaCache.clear();
   planets = [];
   spaceships = [];
   stars = [];
