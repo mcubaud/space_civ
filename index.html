@@ -4336,20 +4336,23 @@ function getGateSprite(state, sideProgress) {
     const entry = loadSprite("jump_gate_ready.png");
     return entry.ok ? entry.img : null;
   }
-  if (sideProgress >= 0.67) {
+  if (sideProgress >= 0.99) {
     const entry = loadSprite("jump_gate_3.png");
     return entry.ok ? entry.img : null;
   }
-  if (sideProgress >= 0.34) {
+  if (sideProgress >= 0.67) {
     const entry = loadSprite("jump_gate_2.png");
     return entry.ok ? entry.img : null;
   }
-  if (sideProgress > 0 || state === "building") {
+  if (sideProgress > 0.34) {
     const entry = loadSprite("jump_gate_1.png");
     return entry.ok ? entry.img : null;
   }
-  const entry = loadSprite("jump_gate_0.png");
-  return entry.ok ? entry.img : null;
+  if (sideProgress >0 || state === "building"){
+    const entry = loadSprite("jump_gate_0.png");
+    return entry.ok ? entry.img : null;
+  }
+  return null;
 }
 
 function createGateNebulaCanvas(link) {
